@@ -13,3 +13,8 @@ button:disabled { opacity: .7; cursor: wait; }
 .comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; margin-top: 1rem; }
 article strong { display: block; font-size: 1.5rem; margin-top: .4rem; }
 summary { cursor: pointer; }
+header { flex-wrap: wrap; }
+header nav { display: flex; flex-wrap: wrap; gap: .75rem; }
+#cabinet { margin-top: 2rem; }
+.policy-list { display: grid; gap: 1rem; }
+.policy-list h3 { margin-top: 0; }
