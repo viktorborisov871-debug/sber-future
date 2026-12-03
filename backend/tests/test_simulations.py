@@ -53,3 +53,29 @@ def test_rejects_limit_above_value():
         json={"value": 40_000, "damage": 18_000, "event": "drop", "remaining_limit": 40_001},
     )
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("event_date", "deductible", "payout", "decision"),
+    [
+        ("2026-12-01", 4_000, 14_000, "covered"),
+        ("2026-12-31", 18_000, 0, "within_deductible"),
+        ("2027-01-01", 0, 0, "outside_term"),
+    ],
+)
+def test_policy_term_and_deductible(event_date, deductible, payout, decision):
+    response = client.post(
+        "/api/simulations",
+        json={
+            "value": 40_000,
+            "damage": 18_000,
+            "event": "drop",
+            "policy_start": "2026-12-01",
+            "policy_end": "2026-12-31",
+            "event_date": event_date,
+            "deductible": deductible,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["payout"] == payout
+    assert response.json()["decision"] == decision
