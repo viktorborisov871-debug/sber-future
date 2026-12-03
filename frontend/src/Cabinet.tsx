@@ -35,10 +35,10 @@ export function Cabinet({ formatMoney, events }: {
     <section id="cabinet" aria-labelledby="cabinet-title">
       <div className="cabinet-heading">
         <div>
-          <h2 id="cabinet-title">Страховой кабинет</h2>
+          <h1 id="cabinet-title">Страховой кабинет</h1>
           <p>Ваши демо-полисы и решения по заявлениям</p>
         </div>
-        <a className="cabinet-action" href="/demo/index.html">Открыть демо-магазин</a>
+        <a className="cabinet-action" href="/">Открыть каталог</a>
       </div>
       {policies.length === 0 && (
         <article className="cabinet-empty">
