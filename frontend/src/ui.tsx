@@ -14,7 +14,7 @@ export function Icon({name}: {name: keyof typeof paths}) {
 export function Header({count}: {count:number}) {
   const active = (path:string) => location.pathname.replace(/\/$/,'') === path ? 'page' : undefined;
   return <header className="bar"><a className="brand" href="/"><i><Icon name="shield"/></i>Sber Future</a>
-    <nav aria-label="Основная навигация"><a aria-current={active('')} href="/">Каталог</a><a aria-current={active('/lab')} href="/lab">Future Lab</a></nav>
+    <nav aria-label="Основная навигация"><a aria-current={active('')} href="/">Каталог</a><a aria-current={active('/lab')} href="/lab">Future Lab</a><a aria-current={active('/cabinet')} href="/cabinet">Страховой кабинет</a></nav>
     <a className="bag" aria-current={active('/cart')} href="/cart"><Icon name="bag"/>Корзина <b aria-live="polite">{count}</b></a></header>;
 }
 export function ProductPhoto({product}: {product:Product}) {
