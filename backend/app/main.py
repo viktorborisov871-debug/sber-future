@@ -1,44 +1,40 @@
-from typing import Literal
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from pydantic import BaseModel, Field
 
-app = FastAPI(title="Sber Future API", version="0.1.0")
-
-
-class SimulationInput(BaseModel):
-    value: int = Field(ge=1, le=10_000_000, strict=True)
-    damage: int = Field(ge=1, le=10_000_000, strict=True)
-    event: Literal["drop", "water", "lost", "theft", "wear"]
+from .ai.agents import ClaimAgent, OfferAgent
+from .ai.api import router as ai_router
+from .ai.demo_policy import calculate_demo_payout
+from .ai.gigachat import GigaChatClient, GigaChatConfig, GigaChatError
+from .ai.graph import ClaimWorkflow
+from .simulations import Simulation, simulate
 
 
-class Simulation(BaseModel):
-    premium: int
-    payout: int
-    without_policy: int
-    with_policy: int
-    rule: str
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.offer_agent = None
+    app.state.claim_workflow = None
+    app.state.ai_setup_error = "gigachat_not_configured"
+    try:
+        config = GigaChatConfig.from_env()
+        model = GigaChatClient(config) if config is not None else None
+    except (GigaChatError, OSError):
+        app.state.ai_setup_error = "gigachat_invalid_config"
+        model = None
+    if model is None:
+        yield
+        return
+    async with model:
+        app.state.offer_agent = OfferAgent(model)
+        app.state.claim_workflow = ClaimWorkflow(ClaimAgent(model), calculate_demo_payout)
+        yield
+
+
+app = FastAPI(title="Sber Future API", version="0.1.0", lifespan=lifespan)
+app.include_router(ai_router)
+app.post("/api/simulations", response_model=Simulation)(simulate)
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
-
-
-@app.post("/api/simulations")
-def simulate(data: SimulationInput) -> Simulation:
-    premium = (data.value * 5 + 50) // 100
-    covered = data.event in {"drop", "water"}
-    payout = min(data.damage, data.value) if covered else 0
-    rule = (
-        "Демо-условия § 1. Падение и попадание жидкости покрываются в пределах стоимости вещи."
-        if covered
-        else "Демо-условия § 2. Потеря, кража и износ не покрываются."
-    )
-    return Simulation(
-        premium=premium,
-        payout=payout,
-        without_policy=data.damage,
-        with_policy=data.damage - payout + premium,
-        rule=rule,
-    )
