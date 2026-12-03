@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Cabinet } from './Cabinet';
 import './style.css';
 
 const events = {
@@ -16,6 +17,14 @@ type Simulation = {
   without_policy: number;
   with_policy: number;
   rule: string;
+  effective_limit: number;
+  decision: keyof typeof decisions;
+};
+
+const decisions = {
+  covered: 'Событие покрывается',
+  excluded: 'Событие исключено из покрытия',
+  limit_exhausted: 'Лимит исчерпан',
 };
 
 const rubles = new Intl.NumberFormat('ru-RU', {
@@ -34,6 +43,13 @@ function App() {
     const form = new FormData(event.currentTarget);
     setResult(null);
     setError('');
+    const value = Number(form.get('value'));
+    const limitInput = form.get('remaining_limit');
+    const remainingLimit = limitInput === '' ? null : Number(limitInput);
+    if (remainingLimit !== null && remainingLimit > value) {
+      setError('Остаток лимита не может превышать стоимость вещи.');
+      return;
+    }
     setLoading(true);
 
     try {
@@ -41,7 +57,8 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          value: Number(form.get('value')),
+          value,
+          remaining_limit: remainingLimit,
           damage: Number(form.get('damage')),
           event: form.get('event'),
         }),
@@ -57,12 +74,13 @@ function App() {
 
   return (
     <main>
-      <header><strong>Sber Future</strong><a href="/demo/">Открыть прототип</a></header>
+      <header><strong>Sber Future</strong><nav aria-label="Разделы"><a href="#cabinet">Страховой кабинет</a><a href="/demo/">Открыть прототип</a></nav></header>
       <h1>Future Lab</h1>
       <p>Сравните расходы с демо-полисом и без него.</p>
       <form onSubmit={simulate}>
         <label>Стоимость вещи, ₽<input name="value" type="number" min="1" max="10000000" defaultValue="40000" required /></label>
         <label>Сумма ущерба, ₽<input name="damage" type="number" min="1" max="10000000" defaultValue="18000" required /></label>
+        <label>Остаток лимита, ₽<input name="remaining_limit" type="number" min="0" max="10000000" placeholder="По умолчанию — стоимость вещи" /></label>
         <label>Событие<select name="event">
           {Object.entries(events).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
@@ -75,10 +93,12 @@ function App() {
             <article>Без полиса<strong>{rubles.format(result.without_policy)}</strong></article>
             <article>С полисом<strong>{rubles.format(result.with_policy)}</strong></article>
           </div>
+          <p><strong>{decisions[result.decision]}</strong> · Лимит {rubles.format(result.effective_limit)}</p>
           <p>Цена защиты {rubles.format(result.premium)}. Выплата {rubles.format(result.payout)}.</p>
           <details><summary>Основание расчёта</summary><p>{result.rule}</p></details>
         </>}
       </section>
+      <Cabinet formatMoney={(amount) => rubles.format(amount)} events={events} />
     </main>
   );
 }
