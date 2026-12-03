@@ -13,3 +13,55 @@ button:disabled { opacity: .7; cursor: wait; }
 .comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; margin-top: 1rem; }
 article strong { display: block; font-size: 1.5rem; margin-top: .4rem; }
 summary { cursor: pointer; }
+header { flex-wrap: wrap; }
+header nav { display: flex; flex-wrap: wrap; gap: .75rem; }
+#cabinet { margin-top: 2rem; }
+.policy-list { display: grid; gap: 1rem; }
+.policy-list h3 { margin-top: 0; }
+
+#cabinet { margin: 3rem 0 2rem; }
+.cabinet-heading, .policy-title, .claim-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+.cabinet-heading { align-items: center; margin-bottom: 1.15rem; }
+.cabinet-heading h2 { margin: 0; font-size: clamp(1.7rem, 5vw, 2.4rem); letter-spacing: -.025em; }
+.cabinet-heading p, .cabinet-empty p, .policy-history > p { margin: .35rem 0 0; color: #4a655a; }
+.cabinet-action {
+  border: 1px solid #aac5b7;
+  border-radius: .65rem;
+  padding: .65rem .85rem;
+  text-decoration: none;
+  font-weight: 600;
+}
+.cabinet-action:hover { background: #e4efe8; }
+.cabinet-empty { padding: 1.5rem; }
+.cabinet-empty h3 { margin: 0; }
+.policy-card { padding: 0; overflow: hidden; }
+.policy-summary { background: #eaf5ee; padding: 1.35rem; }
+.policy-title h3 { font-size: 1.4rem; margin-bottom: .15rem; }
+.policy-title h3 + span, .policy-limit span { font-size: .85rem; color: #4a655a; }
+.policy-status {
+  border-radius: 2rem;
+  background: #e9eeeb;
+  color: #364942;
+  padding: .25rem .65rem;
+  font-size: .8rem;
+  font-weight: 650;
+}
+.policy-status.positive { color: #005b3d; background: #d3ecde; }
+.policy-status.declined { color: #8c2525; background: #f9e6e3; }
+.policy-facts { display: flex; flex-wrap: wrap; gap: .9rem 2rem; margin: 1.1rem 0 .75rem; }
+.policy-facts dt { color: #4a655a; font-size: .875rem; }
+.policy-facts dd { margin: .15rem 0 0; font-weight: 700; font-size: 1.15rem; }
+.policy-limit progress { display: block; width: min(100%, 22rem); height: .6rem; margin-bottom: .35rem; accent-color: #006244; }
+.policy-history { padding: 1.2rem 1.35rem; }
+.policy-history h4 { margin: 0; }
+.policy-history ul { list-style: none; margin: .8rem 0 0; padding: 0; display: grid; gap: .65rem; }
+.policy-history li { padding: .9rem; border: 1px solid #e0e9e3; border-radius: .7rem; }
+.claim-heading { align-items: center; font-weight: 650; }
+.claim-amount { margin: .45rem 0; }
+.claim-reason { margin: 0; color: #4a655a; font-size: .9rem; }
