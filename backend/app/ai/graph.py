@@ -5,10 +5,11 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter
 
 from .agents import ClaimAgent, parse_draft
-from .schemas import ClaimDraft, ClaimInput, ClaimResult, PayoutInput, Rubles
-from .validation import validate_claim
+from .schemas import Citation, ClaimDraft, ClaimInput, ClaimResult, PayoutInput, Rubles
+from .validation import InvalidAgentOutput, validate_claim
 
 PayoutCalculator = Callable[[PayoutInput], int]
+DenialClause = Callable[[PayoutInput], str | None]
 PAYOUT_AMOUNT = TypeAdapter(Rubles)
 
 
@@ -22,9 +23,10 @@ class ClaimState(ClaimStateUpdate):
 
 
 class ClaimWorkflow:
-    def __init__(self, agent: ClaimAgent, calculator: PayoutCalculator):
+    def __init__(self, agent: ClaimAgent, calculator: PayoutCalculator, denial_clause: DenialClause):
         self._agent = agent
         self._calculator = calculator
+        self._denial_clause = denial_clause
         graph = StateGraph(ClaimState)
         graph.add_node("analyze", self._analyze)
         graph.add_node("validate", self._validate)
@@ -42,8 +44,7 @@ class ClaimWorkflow:
     async def _analyze(self, state: ClaimState) -> ClaimStateUpdate:
         return {"raw": await self._agent.analyze(state["request"])}
 
-    @staticmethod
-    def _validate(state: ClaimState) -> ClaimStateUpdate:
+    def _validate(self, state: ClaimState) -> ClaimStateUpdate:
         data = state["request"]
         draft = parse_draft(state["raw"], ClaimDraft)
         validate_claim(draft, data)
@@ -65,7 +66,22 @@ class ClaimWorkflow:
                 damage_rub=data.verified_damage_rub,
                 item_value_rub=data.product.value_rub,
                 policy_limit_rub=data.policy.limit_rub,
+                terms=data.terms,
             )
+            clause_id = self._denial_clause(payout_input)
+            if clause_id is not None:
+                clause = next((item for item in data.policy.clauses if item.id == clause_id), None)
+                if clause is None or clause.kind not in {"condition", "exclusion"} or event not in clause.events:
+                    raise InvalidAgentOutput("invalid_calculator_clause")
+                return {"result": ClaimResult(
+                    status="decided",
+                    policy_version=data.policy.version,
+                    decision="denied",
+                    explanation=clause.text,
+                    facts=draft.facts,
+                    citations=(Citation(clause_id=clause.id, quote=clause.text),),
+                    missing_information=(),
+                )}
         else:
             payout_input = None
         return {"result": ClaimResult(
@@ -84,6 +100,7 @@ class ClaimWorkflow:
         data = result.payout_input
         assert data is not None
         amount = PAYOUT_AMOUNT.validate_python(self._calculator(data), strict=True)
-        if amount > min(data.damage_rub, data.policy_limit_rub):
-            raise ValueError("Payout is above the verified damage or policy limit")
+        limit = data.terms.remaining_limit if data.terms.remaining_limit is not None else data.policy_limit_rub
+        if amount > min(data.damage_rub - data.terms.deductible, limit):
+            raise ValueError("Payout is above the adjusted damage or remaining policy limit")
         return {"result": result.model_copy(update={"payout_rub": amount})}

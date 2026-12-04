@@ -30,6 +30,8 @@ def validate_claim(draft: ClaimDraft, data: ClaimInput) -> None:
         clause = clauses_by_id.get(citation.clause_id)
         if clause is None or citation.quote != clause.text or clause.id in cited_ids:
             raise InvalidAgentOutput("invalid_policy_quote")
+        if clause.kind == "condition":
+            raise InvalidAgentOutput("server_only_policy_clause")
         if event is not None and event not in clause.events:
             raise InvalidAgentOutput("irrelevant_policy_clause")
         cited_ids.add(clause.id)

@@ -6,11 +6,11 @@ from fastapi.testclient import TestClient
 
 from app.ai.agents import ClaimAgent, OfferAgent
 from app.ai.api import get_claim_workflow, get_offer_agent
-from app.ai.demo_policy import calculate_demo_payout
+from app.ai.demo_policy import calculate_demo_payout, demo_denial_clause
 from app.ai.gigachat import GigaChatConfig, GigaChatUnavailable
 from app.ai.graph import ClaimWorkflow
 from app.main import app
-from app.simulations import COVERAGE_TEXT, EXCLUSION_TEXT
+from app.simulations import COVERAGE_TEXT, DEMO_RULES, EXCLUSION_TEXT
 
 PRODUCT = {"name": "Смартфон", "value_rub": 40_000}
 OFFER = {
@@ -36,7 +36,7 @@ def demo():
     model = StubModel()
     calculator = Mock(side_effect=calculate_demo_payout)
     app.dependency_overrides[get_offer_agent] = lambda: OfferAgent(model)
-    app.dependency_overrides[get_claim_workflow] = lambda: ClaimWorkflow(ClaimAgent(model), calculator)
+    app.dependency_overrides[get_claim_workflow] = lambda: ClaimWorkflow(ClaimAgent(model), calculator, demo_denial_clause)
     try:
         yield TestClient(app), model, calculator
     finally:
@@ -60,8 +60,8 @@ def draft(decision="approved", event="drop", excerpt="уронил телефо�
     }
 
 
-def post_claim(client, description, damage=18_000):
-    return client.post("/api/ai/claims", json={**PRODUCT, "description": description, "damage_rub": damage})
+def post_claim(client, description, damage=18_000, **terms):
+    return client.post("/api/ai/claims", json={**PRODUCT, "description": description, "damage_rub": damage, **terms})
 
 
 def test_offer_has_three_sentences_and_server_price(demo):
@@ -97,6 +97,18 @@ def test_rejects_invalid_offer(demo, field, sentence, error):
     assert response.json()["detail"]["reason"] == error
 
 
+@pytest.mark.parametrize("model_output", [
+    {"coverage_sentence": OFFER["coverage_sentence"]},
+    {**OFFER, "exclusions_sentence": 42},
+], ids=["missing-field", "wrong-type"])
+def test_offer_rejects_invalid_model_contract(demo, model_output):
+    client, model, _ = demo
+    model.response = model_output
+    response = client.post("/api/ai/offers", json=PRODUCT)
+    assert response.status_code == 502
+    assert response.json()["detail"] == {"code": "invalid_ai_response", "reason": "invalid_model_json"}
+
+
 @pytest.mark.parametrize(("damage", "payout"), [(18_000, 18_000), (55_000, 40_000)])
 def test_approved_claim_calls_existing_calculator(demo, damage, payout):
     client, model, calculator = demo
@@ -108,7 +120,44 @@ def test_approved_claim_calls_existing_calculator(demo, damage, payout):
     assert result["payout_input"]["damage_rub"] == damage
     assert result["citations"] == [{"clause_id": "§ 1", "quote": COVERAGE_TEXT}]
     assert "verified_damage_rub" not in model.context
+    assert "terms" not in model.context
+    assert {clause["id"] for clause in model.context["policy"]["clauses"]} == {"§ 1", "§ 2"}
     calculator.assert_called_once()
+
+
+def test_approved_claim_matches_simulation_with_remaining_limit_and_deductible(demo):
+    client, model, calculator = demo
+    model.response = draft()
+    terms = {"remaining_limit": 17_000, "deductible": 4_000}
+    simulated = client.post("/api/simulations", json={"value": 40_000, "damage": 20_000, "event": "drop", **terms})
+    response = post_claim(client, "Я уронил телефон.", 20_000, **terms)
+    assert simulated.status_code == response.status_code == 200
+    assert response.json()["payout_rub"] == simulated.json()["payout"] == 16_000
+    calculator.assert_called_once()
+
+
+@pytest.mark.parametrize(("terms", "rule"), [
+    ({"remaining_limit": 0}, "limit_exhausted"),
+    ({"policy_start": "2026-12-01", "policy_end": "2026-12-31", "event_date": "2027-01-01"}, "outside_term"),
+    ({"deductible": 18_000}, "within_deductible"),
+])
+def test_server_denials_cite_authoritative_clause_without_calculating(demo, terms, rule):
+    client, model, calculator = demo
+    model.response = draft()
+    response = post_claim(client, "Я уронил телефон.", **terms)
+    assert response.status_code == 200, response.json()
+    result = response.json()
+    clause_id, quote = DEMO_RULES[rule]
+    assert (result["status"], result["decision"], result["payout_rub"]) == ("decided", "denied", None)
+    assert result["citations"] == [{"clause_id": clause_id, "quote": quote}]
+    calculator.assert_not_called()
+
+
+@pytest.mark.parametrize("terms", [{"remaining_limit": 40_001}, {"event_date": "2026-12-04"}])
+def test_rejects_inconsistent_claim_terms(demo, terms):
+    client, _, calculator = demo
+    assert post_claim(client, "Я уронил телефон.", **terms).status_code == 422
+    calculator.assert_not_called()
 
 
 def test_excluded_claim_returns_quote_without_calculating(demo):
@@ -151,10 +200,13 @@ def test_covered_claim_without_damage_asks_for_cost(demo):
         (draft(citations=[{"clause_id": "§ 1", "quote": "Выплачиваем по любому событию."}]), "invalid_policy_quote"),
         (draft(citations=[{"clause_id": "§ 9", "quote": COVERAGE_TEXT}]), "invalid_policy_quote"),
         (draft(citations=[{"clause_id": "§ 2", "quote": EXCLUSION_TEXT}]), "irrelevant_policy_clause"),
+        (draft(citations=[{"clause_id": "§ 4", "quote": DEMO_RULES["outside_term"][1]}]), "server_only_policy_clause"),
         (draft(decision="denied", citations=[]), "invalid_model_json"),
         (draft(excerpt="придуманный факт"), "invalid_event_excerpt"),
         ({**draft(), "payout_rub": 50_000}, "invalid_model_json"),
         ("{bad json}", "invalid_model_json"),
+        ({key: value for key, value in draft().items() if key != "decision"}, "invalid_model_json"),
+        ({**draft(), "facts": {"event": 42, "event_excerpt": "уронил телефон", "details": []}}, "invalid_model_json"),
     ],
 )
 def test_unverified_output_never_reaches_calculator(demo, model_output, reason):

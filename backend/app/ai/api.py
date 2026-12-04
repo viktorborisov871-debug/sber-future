@@ -1,7 +1,9 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import model_validator
 
+from ..simulations import SimulationTerms
 from .agents import OfferAgent
 from .demo_policy import policy_for
 from .gigachat import GigaChatError, GigaChatUnavailable
@@ -12,9 +14,14 @@ from .validation import InvalidAgentOutput
 router = APIRouter(prefix="/api/ai", tags=["AI demo"])
 
 
-class DemoClaimRequest(Product):
+class DemoClaimRequest(Product, SimulationTerms):
     description: Description
     damage_rub: PositiveRubles | None = None
+
+    @model_validator(mode="after")
+    def validate_limit(self):
+        self.validate_amounts(self.value_rub)
+        return self
 
 
 def get_offer_agent(request: Request) -> OfferAgent:
@@ -64,6 +71,7 @@ async def analyze_claim(
             policy=policy_for(product),
             description=data.description,
             verified_damage_rub=data.damage_rub,
+            terms=SimulationTerms(**data.model_dump(include=set(SimulationTerms.model_fields))),
         ))
     except (GigaChatError, InvalidAgentOutput) as error:
         raise ai_http_error(error) from None

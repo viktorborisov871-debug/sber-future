@@ -4,7 +4,7 @@ from fastapi import FastAPI
 
 from .ai.agents import ClaimAgent, OfferAgent
 from .ai.api import router as ai_router
-from .ai.demo_policy import calculate_demo_payout
+from .ai.demo_policy import calculate_demo_payout, demo_denial_clause
 from .ai.gigachat import GigaChatClient, GigaChatConfig, GigaChatError
 from .ai.graph import ClaimWorkflow
 from .simulations import Simulation, simulate
@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
         return
     async with model:
         app.state.offer_agent = OfferAgent(model)
-        app.state.claim_workflow = ClaimWorkflow(ClaimAgent(model), calculate_demo_payout)
+        app.state.claim_workflow = ClaimWorkflow(ClaimAgent(model), calculate_demo_payout, demo_denial_clause)
         yield
 
 

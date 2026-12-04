@@ -1,3 +1,4 @@
+import json
 from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -51,8 +52,12 @@ class ClaimAgent:
         self._model = model
 
     async def analyze(self, data: ClaimInput) -> str:
+        context = data.model_dump(mode="json", exclude={"verified_damage_rub", "terms"})
+        context["policy"]["clauses"] = [
+            clause for clause in context["policy"]["clauses"] if clause["kind"] != "condition"
+        ]
         return await self._model.complete(
             CLAIM_SYSTEM_PROMPT,
-            data.model_dump_json(exclude={"verified_damage_rub"}),
+            json.dumps(context, ensure_ascii=False),
             ClaimDraft.model_json_schema(),
         )

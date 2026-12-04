@@ -3,6 +3,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from ..simulations import SimulationTerms
+
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
 Excerpt = Annotated[str, StringConstraints(min_length=1, max_length=3000)]
@@ -67,6 +69,14 @@ class OfferResult(Contract):
 class ClaimInput(OfferInput):
     description: Description
     verified_damage_rub: PositiveRubles | None = None
+    terms: SimulationTerms = Field(default_factory=SimulationTerms)
+
+    @model_validator(mode="after")
+    def validate_terms(self) -> Self:
+        self.terms.validate_amounts(self.product.value_rub)
+        if self.terms.remaining_limit is not None and self.terms.remaining_limit > self.policy.limit_rub:
+            raise ValueError("Остаток лимита не может превышать лимит полиса")
+        return self
 
 
 class ClaimFacts(Contract):
@@ -108,6 +118,7 @@ class PayoutInput(Contract):
     damage_rub: PositiveRubles
     item_value_rub: PositiveRubles
     policy_limit_rub: Rubles
+    terms: SimulationTerms = Field(default_factory=SimulationTerms)
 
 
 class ClaimResult(ClaimDraft):
