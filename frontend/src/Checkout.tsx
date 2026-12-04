@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { type Cart, type Product, products } from './catalog';
-import { demoOrders, getOffer, money, type Offer, type Receipt } from './insurance';
+import { getOffer, money, type Offer, type Receipt } from './insurance';
+import { submitOrder } from './claims';
 import { Icon, ProductPhoto } from './ui';
 
 function Protection({product,live,selected,choose}:{product:Product;live:boolean;selected:boolean;choose:(offer?:Offer)=>void}) {
@@ -46,6 +47,7 @@ export function Checkout({cart,controls,remove,completed}:Props) {
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const locked=useRef(false);
+  const pendingOrder=useRef<{signature:string;id:string} | null>(null);
   const lines=products.filter(p=>cart[p.id]).map(product=>({product,quantity:cart[product.id],offer:choices[product.id]}));
   const signature=JSON.stringify(lines);
   const goods=lines.reduce((s,l)=>s+l.product.price*l.quantity,0);
@@ -55,12 +57,13 @@ export function Checkout({cart,controls,remove,completed}:Props) {
     if(locked.current || !lines.length || (insured && consent!==signature))return;
     locked.current=true;setBusy(true);setError('');
     try {
-      const result=await demoOrders.submit(lines,'DEMO-'+crypto.randomUUID());
+      if(pendingOrder.current?.signature!==signature)pendingOrder.current={signature,id:crypto.randomUUID()};
+      const result=await submitOrder(lines,pendingOrder.current.id);
       setReceipt(result);completed();
-    } catch {setError('Не удалось сохранить демозаказ в браузере. Корзина сохранена. Повторите попытку.');locked.current=false}
+    } catch {setError('Не удалось оформить демозаказ. Корзина сохранена. Повторите попытку.');locked.current=false}
     finally {setBusy(false)}
   }
-  if(receipt)return <section className="panel receipt"><Icon name="shield"/><h2>Демозаказ оформлен</h2><p>Покупка сохранена в этом браузере. Оплата не проводилась.</p><p>Номер покупки · {receipt.id}</p><h3>Итого {money(receipt.total)}</h3>
+  if(receipt)return <section className="panel receipt"><Icon name="shield"/><h2>Демозаказ оформлен</h2><p>Полисы доступны в страховом кабинете этого браузера.</p><p>Номер покупки · {receipt.id}</p><h3>Итого {money(receipt.total)}</h3>
     {receipt.policies.length>0 && <><h3>Демо-полисы · {receipt.policies.length}</h3><ul>{receipt.policies.map(id=><li key={id}>{id}</li>)}</ul></>}<a className="action" href="/cabinet">Открыть страховой кабинет</a></section>;
   if(!lines.length)return <section className="panel empty"><Icon name="bag"/><h2>Корзина пуста</h2><a className="action" href="/">Выбрать товары</a></section>;
   return <><details className="demo-settings"><summary>Настройки демонстрации <small>{live?'GigaChat API':'Локальные условия'}</small></summary><label className="source">Источник предложений<select value={live?'api':'demo'} onChange={e=>{setLive(e.target.value==='api');setChoices({});agree('')}}>
@@ -71,6 +74,6 @@ export function Checkout({cart,controls,remove,completed}:Props) {
       <Protection key={String(live)} product={p} live={live} selected={!!offer} choose={o=>{setChoices({...choices,[p.id]:o});agree('')}}/></article>)}</div>
     <aside className="panel"><h2>Ваш заказ</h2><p>Товары <b>{money(goods)}</b></p><p>Страховые взносы <b>{money(fee)}</b></p><div className="total">Итого <b>{money(goods+fee)}</b></div>
       {insured && <label className="check"><input type="checkbox" checked={consent===signature} onChange={e=>agree(e.target.checked?signature:'')}/>Я ознакомился с условиями защиты</label>}
-      <p>Демонстрационная покупка сохраняется только в этом браузере.</p>{error && <p role="alert">{error}</p>}
+      <p>Для доступа к новым полисам кабинет использует сессию этого браузера.</p>{error && <p role="alert">{error}</p>}
       <button className="checkoutButton" disabled={busy || (insured && consent!==signature)} onClick={submit}>{busy?'Сохраняем…':'Оформить демозаказ'}</button></aside></fieldset></>;
 }

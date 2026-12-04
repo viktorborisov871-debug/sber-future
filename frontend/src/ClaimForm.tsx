@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { localDate, submitClaim, type Policy } from './claims';
+import { claimDate, submitClaim, type Policy } from './claims';
 import { version } from './insurance';
 
 type Field = 'date' | 'description' | 'damage' | 'event';
@@ -15,6 +15,8 @@ export function ClaimForm({ policy, events, onClose, onSaved }: {
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
+  const pendingClaim = useRef<{ signature: string; id: string } | null>(null);
+  const today = claimDate(policy, Date.now());
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -26,7 +28,7 @@ export function ClaimForm({ policy, events, onClose, onSaved }: {
     const damage = Number(fields.get('damage'));
     const eventCode = String(fields.get('event') ?? '');
     const invalid: typeof errors = {};
-    if (!date || date > localDate(Date.now())) invalid.date = 'Укажите дату происшествия без даты в будущем.';
+    if (!date || date > claimDate(policy, Date.now())) invalid.date = 'Укажите дату происшествия без даты в будущем.';
     if (!description || description.length > 3000) invalid.description = 'Опишите происшествие (от 1 до 3000 символов).';
     if (!Number.isSafeInteger(damage) || damage < 1 || damage > 10_000_000) invalid.damage = 'Укажите целую сумму от 1 до 10 000 000 ₽.';
     if (source === 'demo' && !Object.hasOwn(events, eventCode)) invalid.event = 'Выберите тип происшествия.';
@@ -41,12 +43,17 @@ export function ClaimForm({ policy, events, onClose, onSaved }: {
     locked.current = true;
     setBusy(true);
     try {
-      const claimId = crypto.randomUUID();
-      await submitClaim(policy.id, { date, description, damage, event: eventCode, source }, claimId);
+      const input = { date, description, damage, event: eventCode, source };
+      const signature = JSON.stringify(input);
+      if (pendingClaim.current?.signature !== signature) {
+        pendingClaim.current = { signature, id: crypto.randomUUID() };
+      }
+      const claimId = pendingClaim.current.id;
+      await submitClaim(policy, input, claimId);
       onSaved(claimId);
     } catch (error) {
       setFailure(error instanceof Error && error.name === 'Error'
-        ? error.message : 'Не удалось сохранить заявление в браузере. Повторите отправку.');
+        ? error.message : 'Не удалось сохранить заявление. Повторите отправку.');
     } finally {
       locked.current = false;
       setBusy(false);
@@ -67,7 +74,7 @@ export function ClaimForm({ policy, events, onClose, onSaved }: {
       <h4 id="claim-form-title">Подать заявление</h4>
       <p>Полис {policy.id}</p>
       <fieldset disabled={busy}>
-        {policy.version === version && (
+        {policy.managed && policy.version === version && (
           <label>Рассмотрение
             <select value={source} onChange={event => {
               setSource(event.target.value === 'ai' ? 'ai' : 'demo');
@@ -79,7 +86,7 @@ export function ClaimForm({ policy, events, onClose, onSaved }: {
           </label>
         )}
         <label>Дата происшествия
-          <input type="date" name="date" defaultValue={localDate(Date.now())} max={localDate(Date.now())} required {...validation('date')} />
+          <input type="date" name="date" defaultValue={today} max={today} required {...validation('date')} />
           {fieldError('date')}
         </label>
         {source === 'demo' && (

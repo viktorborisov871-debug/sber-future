@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ClaimForm } from './ClaimForm';
-import { claimKey, policyKey, readDemoList, type Claim, type Policy } from './claims';
+import { claimKey, loadCabinet, policyKey, readDemoList, type Claim, type Policy } from './claims';
 import { version } from './insurance';
 
 export function Cabinet({ formatMoney, events }: {
@@ -10,6 +10,21 @@ export function Cabinet({ formatMoney, events }: {
   const [selected, select] = useState<string>();
   const [opened, open] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const [serverCabinet, setServerCabinet] = useState<Awaited<ReturnType<typeof loadCabinet>>>();
+  const [serverError, setServerError] = useState(false);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    loadCabinet().then(data => {
+      if (active) {
+        setServerCabinet(data);
+        setServerError(false);
+      }
+    }, () => {
+      if (active) setServerError(true);
+    });
+    return () => { active = false; };
+  }, [revision]);
   let policies: Policy[] = [];
   let claims: Claim[] = [];
   let storageError = false;
@@ -18,6 +33,11 @@ export function Cabinet({ formatMoney, events }: {
     claims = readDemoList<Claim>(claimKey);
   } catch {
     storageError = true;
+  }
+  if (serverCabinet) {
+    const managedIds = new Set(serverCabinet.policies.map(policy => policy.id));
+    policies = [...serverCabinet.policies, ...policies.filter(policy => !managedIds.has(policy.id))];
+    claims = [...serverCabinet.claims, ...claims.filter(claim => !managedIds.has(claim.id))];
   }
   const now = Date.now();
 
@@ -31,8 +51,12 @@ export function Cabinet({ formatMoney, events }: {
         <a className="cabinet-action" href="/">Открыть каталог</a>
       </div>
       {storageError && <p role="alert">Не удалось загрузить данные кабинета из браузера.</p>}
+      {serverError && <p role="alert">Не удалось загрузить полисы с сервера.{' '}
+        <button type="button" onClick={() => refresh(value => value + 1)}>Повторить</button>
+      </p>}
+      {!serverCabinet && !serverError && <p role="status">Загружаем полисы…</p>}
       <p role="status">{saved ? 'Заявление сохранено в истории полиса.' : ''}</p>
-      {!storageError && policies.length === 0 && (
+      {serverCabinet && !serverError && !storageError && policies.length === 0 && (
         <article className="cabinet-empty">
           <h3>У вас пока нет полисов</h3>
           <p>Выберите вещь в демо-магазине и оформите защиту. Полис появится здесь.</p>
@@ -52,7 +76,8 @@ export function Cabinet({ formatMoney, events }: {
                   </span>
                 </div>
                 <dl className="policy-facts">
-                  <div><dt>Действует до</dt><dd>{new Date(policy.end).toLocaleDateString('ru-RU')}</dd></div>
+                  <div><dt>Действует до</dt><dd>{new Date(policy.end).toLocaleDateString('ru-RU',
+                    policy.managed ? { timeZone: 'UTC' } : undefined)}</dd></div>
                   <div><dt>Остаток лимита</dt><dd>{formatMoney(policy.remaining)}</dd></div>
                   {policy.version === version && <div><dt>Покрытие</dt><dd>Падение, попадание жидкости</dd></div>}
                 </dl>
@@ -65,10 +90,15 @@ export function Cabinet({ formatMoney, events }: {
               </div>
               {selected === policy.id ? (
                 <ClaimForm policy={policy} events={events} onClose={() => select(undefined)}
-                  onSaved={id => { select(undefined); open(id); setSaved(true); }} />
+                  onSaved={id => {
+                    if (policy.managed) refresh(value => value + 1);
+                    select(undefined);
+                    open(id);
+                    setSaved(true);
+                  }} />
               ) : (
                 <div className="policy-claim-action">
-                  <button type="button" disabled={storageError || selected !== undefined}
+                  <button type="button" disabled={(!policy.managed && storageError) || selected !== undefined}
                     onClick={() => { select(policy.id); setSaved(false); }}>Подать заявление</button>
                 </div>
               )}

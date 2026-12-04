@@ -38,31 +38,3 @@ async function fetchOffer(product: Product): Promise<Offer> {
 
 export type OrderLine = {product: Product; quantity: number; offer?: Offer};
 export type Receipt = {id:string; total:number; policies:string[]};
-export interface OrderGateway { submit(lines:OrderLine[], id:string):Promise<Receipt> }
-
-// Local adapter for the existing demo cabinet. No purchase endpoint is published yet.
-export const demoOrders: OrderGateway = {
-  async submit(lines, id) {
-    return navigator.locks.request('sber-future-demo-order', async () => {
-      const storageKey = 'sber-future.order.' + id;
-      const previous = localStorage.getItem(storageKey);
-      if (previous) return JSON.parse(previous) as Receipt;
-      const existing = JSON.parse(localStorage.getItem('futurePolicies') || '[]');
-      if (!Array.isArray(existing)) throw new Error('Некорректное хранилище полисов.');
-      const start = Date.now();
-      const policies = lines.flatMap(({product,quantity,offer}) => offer ? Array.from({length:quantity},(_,index)=>({
-        id: id+'-'+product.id+'-'+(index+1), name:product.name, price:product.price, remaining:product.price,
-        start, end:start+365*86400000, premium:offer.premium_rub, version:offer.policy_version, photo:'',
-      })) : []);
-      const total = lines.reduce((sum,l)=>sum+(l.product.price+(l.offer?.premium_rub || 0))*l.quantity,0);
-      const receipt = {id,total,policies:policies.map(p=>p.id)};
-      if (policies.length) localStorage.setItem('futurePolicies',JSON.stringify([...existing,...policies]));
-      try { localStorage.setItem(storageKey,JSON.stringify({...receipt,lines})); }
-      catch (error) {
-        if (policies.length) localStorage.setItem('futurePolicies',JSON.stringify(existing));
-        throw error;
-      }
-      return receipt;
-    });
-  },
-};

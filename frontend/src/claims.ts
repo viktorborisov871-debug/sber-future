@@ -1,4 +1,4 @@
-import { version } from './insurance';
+import { version, type OrderLine, type Receipt } from './insurance';
 
 export const policyKey = 'futurePolicies';
 export const claimKey = 'futureClaims';
@@ -11,6 +11,7 @@ export type Policy = {
   end: number;
   remaining: number;
   version?: string;
+  managed?: boolean;
 };
 
 type Citation = { clause_id: string; quote: string };
@@ -45,41 +46,82 @@ export function readDemoList<T>(key: string): T[] {
   return data;
 }
 
-export function localDate(timestamp: number) {
+function localDate(timestamp: number) {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return '';
   const pad = (part: number) => String(part).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-async function requestDecision<T>(path: string, body: object): Promise<T> {
+export function claimDate(policy: Policy, timestamp: number) {
+  return policy.managed ? new Date(timestamp).toISOString().slice(0, 10) : localDate(timestamp);
+}
+
+type CabinetData = { policies: Policy[]; claims: Claim[] };
+
+async function fetchCabinet(): Promise<CabinetData> {
+  const response = await fetch('/api/policies', { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error('Не удалось загрузить страховой кабинет.');
+  const data = await response.json() as CabinetData;
+  return { ...data, policies: data.policies.map(policy => ({ ...policy, managed: true })) };
+}
+
+export async function loadCabinet(): Promise<CabinetData> {
+  return navigator.locks.request('sber-future-demo-order', fetchCabinet);
+}
+
+export async function submitOrder(lines: OrderLine[], id: string): Promise<Receipt> {
+  return navigator.locks.request('sber-future-demo-order', async () => {
+    await fetchCabinet();
+    return post<Receipt>('/api/orders', {
+      id,
+      lines: lines.map(({ product, quantity, offer }) => ({
+        product_id: product.id, quantity, insured: Boolean(offer),
+      })),
+    });
+  });
+}
+
+async function post<T>(path: string, body: object, timeout = 10_000): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(path === '/api/ai/claims' ? 45_000 : 10_000),
+      signal: AbortSignal.timeout(timeout),
     });
-  } catch {
-    throw new Error('Сервис рассмотрения не ответил. Повторите отправку.');
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error('Истекло время ожидания ответа. Повторите отправку.');
+    }
+    throw new Error('Нет соединения с сервером. Повторите отправку.');
   }
 
   if (response.status === 422) throw new Error('Сервис отклонил параметры заявления. Проверьте форму.');
   const isJson = response.headers.get('content-type')?.includes('application/json');
   if (!response.ok || !isJson) {
-    if (path === '/api/ai/claims') {
-      const body = isJson ? await response.json().catch(() => null) : null;
-      const code = body?.detail?.code;
-      if (response.status === 404 || (response.ok && !isJson)) {
-        throw new Error('В текущем бэкенде нет маршрута рассмотрения GigaChat.');
-      }
-      if (code === 'gigachat_not_configured' || code === 'gigachat_invalid_config') {
-        throw new Error('На сервере не настроен доступ к GigaChat.');
-      }
+    const body = isJson ? await response.json().catch(() => null) : null;
+    const code = body?.detail?.code;
+    if (body?.detail?.reason === 'request_timeout') {
+      throw new Error('GigaChat не ответил вовремя. Повторите отправку или выберите демонстрационный расчёт.');
+    }
+    if (code === 'gigachat_not_configured' || code === 'gigachat_invalid_config') {
+      throw new Error('На сервере не настроен доступ к GigaChat.');
+    }
+    if (code === 'gigachat_unavailable' || code === 'gigachat_error' || code === 'invalid_ai_response') {
       throw new Error('GigaChat недоступен. Повторите отправку или выберите демонстрационный расчёт.');
     }
-    throw new Error('Сервис деморасчёта недоступен. Проверьте запуск FastAPI и повторите отправку.');
+    if (code === 'policy_not_found' || code === 'session_required') {
+      throw new Error('Полис недоступен в этой сессии. Обновите кабинет.');
+    }
+    if (code === 'policy_limit_changed') {
+      throw new Error('Остаток лимита изменился. Повторите отправку для нового расчёта.');
+    }
+    if (code === 'policy_version_unavailable') {
+      throw new Error('Условия этой версии полиса недоступны для рассмотрения.');
+    }
+    throw new Error('Сервис временно недоступен. Повторите отправку.');
   }
   return response.json();
 }
@@ -88,10 +130,6 @@ async function decide(policy: Policy, input: ClaimInput): Promise<Claim> {
   if (policy.version && policy.version !== version) {
     throw new Error('Условия этой версии полиса недоступны для рассмотрения.');
   }
-  if (input.source === 'ai' && policy.version !== version) {
-    throw new Error('Для рассмотрения через GigaChat требуется полис с версией условий demo-v1.');
-  }
-
   const terms = {
     remaining_limit: policy.remaining,
     deductible: 0,
@@ -104,46 +142,7 @@ async function decide(policy: Policy, input: ClaimInput): Promise<Claim> {
   }
 
   const base = { id: policy.id, date: input.date, description: input.description, source: input.source };
-  if (input.source === 'ai') {
-    const result = await requestDecision<{
-      policy_version: string;
-      status: 'decided' | 'needs_information';
-      decision: 'approved' | 'denied' | null;
-      explanation: string;
-      citations: Citation[];
-      facts: { event: string | null };
-      missing_information: string[];
-      payout_rub: number | null;
-    }>('/api/ai/claims', {
-      name: policy.name,
-      value_rub: policy.price,
-      description: input.description,
-      damage_rub: input.damage,
-      ...terms,
-    });
-    if (result.policy_version !== policy.version || !Array.isArray(result.citations) ||
-      !result.explanation || !Array.isArray(result.missing_information)) {
-      throw new Error('Сервис вернул решение в неподдерживаемом формате.');
-    }
-    const waiting = result.status === 'needs_information' && result.decision === null;
-    if (!waiting && (result.status !== 'decided' ||
-      (result.decision !== 'approved' && result.decision !== 'denied'))) {
-      throw new Error('Сервис вернул неизвестный статус заявления.');
-    }
-    const status = waiting ? 'needs_information' : result.decision === 'approved' ? 'approved' : 'denied';
-    return {
-      ...base,
-      event: result.facts?.event ?? '',
-      status,
-      payout: status === 'denied' ? result.payout_rub ?? 0 : result.payout_rub,
-      ok: status === 'approved',
-      explanation: result.explanation,
-      citations: result.citations,
-      questions: result.missing_information,
-    };
-  }
-
-  const result = await requestDecision<{ decision: string; payout: number; rule: string }>(
+  const result = await post<{ decision: string; payout: number; rule: string }>(
     '/api/simulations', { value: policy.price, damage: input.damage, event: input.event, ...terms },
   );
   const approved = result.decision === 'covered';
@@ -166,7 +165,16 @@ async function decide(policy: Policy, input: ClaimInput): Promise<Claim> {
   };
 }
 
-export async function submitClaim(policyId: string, input: ClaimInput, claimId: string) {
+export async function submitClaim(selected: Policy, input: ClaimInput, claimId: string) {
+  if (selected.managed) {
+    const { event, ...fields } = input;
+    await post<Claim>('/api/policies/' + encodeURIComponent(selected.id) + '/claims', {
+      ...fields, id: claimId, event: event || undefined,
+    }, input.source === 'ai' ? 45_000 : 10_000);
+    return;
+  }
+  if (input.source !== 'demo') throw new Error('Этот полис доступен только для демонстрационного расчёта.');
+  const policyId = selected.id;
   return navigator.locks.request('sber-future-demo-order', async () => {
     const claims = readDemoList<Claim>(claimKey);
     if (claims.some(claim => claim.claimId === claimId && claim.id === policyId)) return;
