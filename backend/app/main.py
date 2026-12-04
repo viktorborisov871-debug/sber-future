@@ -109,6 +109,11 @@ app = FastAPI(
     version=APP_VERSION,
     description="Backend for Sber Future insurance project",
     lifespan=lifespan,
+    telemetry={
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+    },
 )
 
 
