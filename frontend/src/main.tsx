@@ -141,7 +141,7 @@ export function FutureLab() {
         </>}
       </section>
       </div>
-      <a className="action" href={demoUrl}>{product ? 'Оформить демо-защиту' : 'Открыть HTML-прототип'}</a>
+      <footer className="lab-footer"><a href={demoUrl}>Предыдущая версия демо-магазина</a></footer>
     </>
   );
 }

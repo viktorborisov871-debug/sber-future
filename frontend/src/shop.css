@@ -92,3 +92,26 @@ details{border-top:1px solid var(--line);padding-top:14px;margin-top:18px}summar
 .claim-heading { align-items: center; font-weight: 650; }
 .claim-amount { margin: .45rem 0; }
 .claim-reason { margin: 0; color: #4a655a; font-size: .9rem; }
+.source{max-width:330px;margin:18px 0}.protection{grid-column:1/-1;background:var(--tint);padding:16px;border-radius:12px;min-width:0}.protectTitle,.check{display:flex;align-items:center;gap:8px}.protectTitle h3{font-size:17px}.protection p{font-size:14px;margin-top:8px}.protection details{margin-top:10px;padding-top:8px}.check{margin:14px 0;cursor:pointer}.check input{width:18px;height:18px;accent-color:var(--green);flex-shrink:0}.receipt{overflow-wrap:anywhere;max-width:780px}.receipt h3,.checkoutButton{margin-top:16px}.checkout aside>p>b{float:right}.checkout aside>p{display:flow-root}.checkout{min-width:0}
+@media(max-width:700px){
+  .lines article{grid-template-columns:max-content minmax(0,1fr) 40px}
+}
+.demo-settings{margin:8px 0 0;padding:0;border:0;width:fit-content}
+.demo-settings summary,.lab-footer a{font-size:14px;color:var(--muted)}
+.demo-settings summary small{font-weight:400;margin-left:6px}
+.demo-settings .source{margin:10px 0}
+.lines .protection{padding:12px 14px;background:#f6f8f5;border:1px solid var(--line)}
+.lines .protection.included{background:#edf6ee;border-color:#96bda2}
+.offer-head,.offer-error{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.offer-choice{display:inline-flex;align-items:center;gap:6px;background:white;border:1px solid var(--line);border-radius:8px;padding:6px 9px;cursor:pointer;font-size:13px;font-weight:500}
+.offer-choice input{width:17px;height:17px;accent-color:var(--green);margin:0}
+.included .offer-choice{border-color:var(--green);color:var(--green)}
+.offer-facts{display:flex;flex-wrap:wrap;gap:6px 20px;margin:9px 0;font-size:13px}
+.offer-facts dt{color:var(--muted);font-size:12px}.offer-facts dd{margin:0;font-weight:600}
+.protection .offer-terms{display:inline-block;margin:0 12px 0 0;padding:0;border:0;font-size:13px}
+.protection .cart-lab{display:inline-block;font-size:13px;margin:0}
+.offer-error{padding:10px;margin:8px 0;background:#fff3dd;border-radius:8px;font-size:14px}
+.offer-error div{flex:1;min-width:min(100%,190px)}.offer-error p{margin:3px 0 0}
+.offer-error button{padding:7px 10px;background:white;color:#594414;border:1px solid #d6c6a5}
+.lab-footer{margin-top:24px;padding-top:12px;border-top:1px solid var(--line)}
+@media(max-width:540px){.offer-facts{display:grid;grid-template-columns:1fr 1fr}.protection .cart-lab{margin-top:5px}}
