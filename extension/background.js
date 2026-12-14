@@ -1,0 +1,31 @@
+// Temporary bridge; Viktor can replace its transport without touching the widget.
+"use strict";
+const API = "http://127.0.0.1:8000";
+const paths = {analyze:"/api/future-lab/analyze",calculate:"/api/policy/calculate"};
+function mock(action, p) {
+  const weights={damage:0.03,liquid:0.025,voltage:0.015};
+  const base_price=Math.round(p.product_price*0.07);
+  const sber_price=Math.round(p.product_price*p.selected_risks.reduce((s,r)=>s+(weights[r]||0),0));
+  if(action==="calculate") return {sber_price,base_price,discount_amount:base_price-sber_price};
+  // This is a UI fixture, not a model response or an actual coverage decision.
+  const store_price=p.store_insurance_price ?? null;
+  return {verdict:"partial",verdict_title:"Демо: требуется проверка",human_explanation:"Это демонстрационный ответ для проверки интерфейса. Реальные условия определяются только сервером по документам.",rule_reference:"Демо — ссылка на реальные правила отсутствует",pitfalls:{claim_advice:"Укажите фактические дату, время и обстоятельства происшествия.",activation_terms:"Срок активации уточняется по правилам полиса.",franchise:"Размер франшизы уточняется по правилам полиса.",total_loss_and_wear:"Порог полной гибели и износ уточняются по правилам."},comparison:{sber_price,store_price,savings:store_price===null?null:store_price-sber_price,summary:"Демонстрационный тариф; не является предложением страховщика."}};
+}
+chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
+  if(message?.type!=="SBER_FUTURE_REQUEST") return false;
+  let url;
+  try {url=new URL(sender.url);} catch (_) {return false;}
+  if(url.protocol!=="https:" || !/(^|\.)(ozon\.ru|dns-shop\.ru)$/.test(url.hostname)) return false;
+  const {action,payload,mode}=message;
+  if(!Object.hasOwn(paths,action) || !payload || !Number.isFinite(payload.product_price) || payload.product_price<=0 || !Array.isArray(payload.selected_risks) || payload.selected_risks.some(r=>!["damage","liquid","voltage"].includes(r))) {sendResponse({ok:false,error:"Некорректный запрос"});return false;}
+  (async()=>{
+    try {
+      if(mode==="mock") {sendResponse({ok:true,data:mock(action,payload),source:"mock"});return;}
+      if(mode!=="api") throw new Error("Неизвестный режим");
+      const res=await fetch(API+paths[action],{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),credentials:"omit",signal:AbortSignal.timeout(25000)});
+      if(!res.ok) throw new Error("API: HTTP "+res.status);
+      sendResponse({ok:true,data:await res.json(),source:"api"});
+    } catch(e) {sendResponse({ok:false,error:String(e.message||e)});}
+  })();
+  return true;
+});
