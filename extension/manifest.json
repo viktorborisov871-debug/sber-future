@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Sber Future — страховой помощник (демо)",
+  "version": "0.1.0",
+  "description": "Future Lab и конструктор страховых рисков на карточках Ozon и DNS. Учебный прототип.",
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.ozon.ru/*",
+        "https://*.dns-shop.ru/*"
+      ],
+      "js": [
+        "parser.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "widget.css"
+      ],
+      "matches": [
+        "https://*.ozon.ru/*",
+        "https://*.dns-shop.ru/*"
+      ]
+    }
+  ]
+}
