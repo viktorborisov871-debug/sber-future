@@ -154,7 +154,9 @@ class GigaChatClient:
             self._token = AccessToken(token.access_token, expires_at)
             return self._token
 
-    async def complete(self, system: str, context: str, schema: dict[str, Any]) -> str:
+    async def complete(
+        self, system: str, context: str, schema: dict[str, Any], *, max_tokens: int | None = None,
+    ) -> str:
         payload = {
             "model": self._config.model,
             "messages": [
@@ -165,6 +167,8 @@ class GigaChatClient:
             "temperature": 0.1,
             "response_format": {"type": "json_schema", "schema": schema, "strict": True},
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         async with self._chat_slots:
             return await self._complete(payload)
 
