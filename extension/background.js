@@ -1,6 +1,7 @@
 // Temporary bridge; Viktor can replace its transport without touching the widget.
 "use strict";
 const API = "http://127.0.0.1:8000";
+const API_TIMEOUT_MS = 25_000;
 const paths = {analyze:"/api/future-lab/analyze",calculate:"/api/policy/calculate"};
 function mock(action, p) {
   const weights={damage:0.03,liquid:0.025,voltage:0.015};
@@ -22,9 +23,27 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     try {
       if(mode==="mock") {sendResponse({ok:true,data:mock(action,payload),source:"mock"});return;}
       if(mode!=="api") throw new Error("Неизвестный режим");
-      const res=await fetch(API+paths[action],{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),credentials:"omit",signal:AbortSignal.timeout(25000)});
-      if(!res.ok) throw new Error("API: HTTP "+res.status);
-      sendResponse({ok:true,data:await res.json(),source:"api"});
+      let response;
+      const signal = AbortSignal.timeout(API_TIMEOUT_MS);
+      try {
+        response = await fetch(API + paths[action], {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(payload),
+          credentials: "omit",
+          signal,
+        });
+        if (!response.ok) throw new Error("Локальный API вернул HTTP " + response.status + ".");
+        const data = await response.json();
+        sendResponse({ok:true,data,source:"api"});
+      } catch (error) {
+        if (signal.aborted) throw new Error("Локальный API не ответил за 25 секунд. Повторите запрос.");
+        if (error instanceof TypeError && !response) {
+          throw new Error("Локальный API недоступен. Запустите FastAPI на " + API + " и повторите запрос.");
+        }
+        if (error instanceof SyntaxError) throw new Error("Локальный API вернул ответ не в формате JSON.");
+        throw error;
+      }
     } catch(e) {sendResponse({ok:false,error:String(e.message||e)});}
   })();
   return true;
