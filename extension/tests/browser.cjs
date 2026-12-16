@@ -2,10 +2,47 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
+const { spawn } = require("node:child_process");
 const out = process.env.SBER_SCREENSHOTS;
-async function run(channel) {
+const apiOrigin = "http://127.0.0.1:8000";
+
+async function withFastApi(check) {
+  const server = spawn(process.env.SBER_PYTHON || "python", [
+    "-m", "uvicorn", "mock_api:app",
+    "--app-dir", __dirname, "--host", "127.0.0.1", "--port", "8000",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  let output = "";
+  const stopped = new Promise((resolve) => server.once("close", resolve));
+  const ready = new Promise((resolve, reject) => {
+    server.stderr.on("data", (chunk) => {
+      output += chunk;
+      if (output.includes("Uvicorn running on " + apiOrigin)) resolve();
+    });
+    server.once("error", reject);
+    server.once("close", (code) =>
+      reject(new Error("FastAPI завершился с кодом " + code + ": " + output)),
+    );
+  });
+  let timeout;
+  try {
+    await Promise.race([
+      ready,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("FastAPI не запустился: " + output)), 10_000);
+      }),
+    ]);
+    await check();
+  } finally {
+    clearTimeout(timeout);
+    server.kill();
+    await stopped;
+  }
+}
+
+async function run(channel, executablePath) {
   const context = await chromium.launchPersistentContext("", {
-    channel,
+    channel: executablePath ? undefined : channel,
+    executablePath,
     headless: true,
     ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--enable-unsafe-extension-debugging"],
@@ -52,12 +89,69 @@ async function run(channel) {
       await q(".launch").click();
       await q("#lab").waitFor();
     };
-    await product(
-      "www.ozon.ru",
-      "Ноутбук ASUS Vivobook 15 Intel Core i5 16 ГБ 512 ГБ",
-      "79 990",
-      "6 200",
-    );
+    const ozon = {
+      host: "www.ozon.ru",
+      store: "ozon",
+      name: "Ноутбук ASUS Vivobook 15 Intel Core i5 16 ГБ 512 ГБ",
+      price: 79990,
+      insurance: 6200,
+    };
+    const dns = {
+      host: "www.dns-shop.ru",
+      store: "dns",
+      name: "Смартфон Samsung",
+      price: 39990,
+      insurance: null,
+    };
+    const priceLabel = (price) => price?.toLocaleString("ru-RU");
+    const openProduct = ({ host, name, price, insurance }) =>
+      product(host, name, priceLabel(price), priceLabel(insurance));
+    const analyze = q("#lab .primary");
+    const situation = "Уронил технику";
+    await withFastApi(async () => {
+      for (const fixture of [ozon, dns]) {
+        const { store, name, price, insurance } = fixture;
+        await openProduct(fixture);
+        await q("select").selectOption("api");
+        await q("#lab textarea").fill(situation);
+        const [response] = await Promise.all([
+          context.waitForEvent("response", {
+            predicate: (item) => item.url() === apiOrigin + "/api/future-lab/analyze"
+              && item.request().method() === "POST"
+              && Boolean(item.request().serviceWorker()),
+            timeout: 5000,
+          }),
+          analyze.click(),
+        ]);
+        assert.equal(response.status(), 200);
+        assert.equal(await response.headerValue("access-control-allow-origin"), null);
+        assert.deepEqual(response.request().postDataJSON(), {
+          store,
+          product_name: name,
+          product_price: price,
+          category: null,
+          store_insurance_price: insurance,
+          user_situation: situation,
+          selected_risks: ["damage", "liquid", "voltage"],
+        });
+        await widget.getByText("Ответ FastAPI Mock · " + store.toUpperCase()).waitFor();
+        const noComparison = widget.getByText("Сравнение недоступно");
+        if (insurance === null) await noComparison.waitFor();
+        else assert.equal(await noComparison.count(), 0);
+        console.log(channel, store, "POST /api/future-lab/analyze ->", response.status());
+      }
+    });
+    await analyze.click();
+    await q(".status")
+      .filter({ hasText: "Локальный API недоступен" })
+      .waitFor();
+    assert.equal(await q(".verdict").count(), 0);
+    await q("select").selectOption("mock");
+    await analyze.click();
+    await widget.getByText("Демо: требуется проверка").waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await openProduct(ozon);
     const life = q(".lifestyle button");
     await life.first().click();
     await life.nth(1).click();
@@ -126,7 +220,7 @@ async function run(channel) {
     await q("[data-level=low]").waitFor();
     await screenshot("monitor");
     await page.setViewportSize({ width: 390, height: 844 });
-    await product("www.dns-shop.ru", "Смартфон Samsung", "39 990");
+    await openProduct(dns);
     await q("#lab textarea").fill("Экран разбит");
     await q("#lab .primary").click();
     await widget.getByText("Сравнение недоступно").waitFor();
@@ -183,7 +277,6 @@ async function run(channel) {
     );
     try {
       await q("select").selectOption("api");
-      const analyze = q("#lab .primary");
       await analyze.click();
       await widget.getByText("не в формате JSON", { exact: false }).waitFor();
       assert.equal(await q(".score").count(), 0);
@@ -231,7 +324,9 @@ async function run(channel) {
   }
 }
 (async () => {
-  for (const channel of ["chrome", "msedge"]) await run(channel);
+  const executablePath = process.env.SBER_BROWSER_EXECUTABLE;
+  if (executablePath) await run("chromium", executablePath);
+  else for (const channel of ["chrome", "msedge"]) await run(channel);
 })().catch((e) => {
   console.error(e);
   process.exitCode = 1;
