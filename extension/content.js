@@ -1,82 +1,700 @@
 (() => {
   "use strict";
-  const parser=globalThis.SberFutureParser;
-  const rub=n=>typeof n==="number"&&Number.isFinite(n)?new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",maximumFractionDigits:2}).format(n):"Не определено";
-  let product,host,shadow,ui,signature="",timer,version=0,quoteVersion=0,busy=false;
-  const risks=[["damage","Случайное повреждение"],["liquid","Попадание жидкости"],["voltage","Перепад напряжения"]];
-  function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
-  function button(text,cls,fn){const b=el("button",text,cls);b.type="button";b.addEventListener("click",fn);return b;}
-  function selected(){return [...ui.risks.querySelectorAll("input:checked")].map(x=>x.value);}
-  function mode(){return ui.mode.value;}
-  function request(action,payload){return chrome.runtime.sendMessage({type:"SBER_FUTURE_REQUEST",action,payload,mode:mode()}).then(r=>{if(!r?.ok)throw new Error(r?.error||"Нет ответа от расширения");return r.data;});}
-  function payload(){return {...product,selected_risks:selected()};}
-  function status(text){ui.status.textContent=text;}
-  function showTab(name){ui.lab.hidden=name!=="lab";ui.constructor.hidden=name!=="constructor";ui.tabLab.setAttribute("aria-selected",String(name==="lab"));ui.tabConstructor.setAttribute("aria-selected",String(name==="constructor"));}
-  function row(parent,label,value){const d=el("div",undefined,"detail");d.append(el("strong",label),el("p",typeof value==="string"&&value.trim()?value:"Нет данных"));parent.append(d);}
-  function render(data){
-    if(!data||!["covered","not_covered","partial"].includes(data.verdict)||typeof data.human_explanation!=="string")throw new Error("Некорректный формат ответа API");
-    const result=ui.result;result.replaceChildren();
-    result.append(el("div",data.verdict_title||"Результат","verdict "+data.verdict),el("p",data.human_explanation));
-    row(result,"Источник",data.rule_reference);
-    const p=data.pitfalls||{};result.append(el("h3","Подводные камни"));
-    row(result,"Как описать событие",p.claim_advice);row(result,"Начало действия",p.activation_terms);row(result,"Франшиза",p.franchise);row(result,"Полная гибель и износ",p.total_loss_and_wear);
-    const c=data.comparison||{};result.append(el("h3","Сравнение стоимости"));
-    row(result,"Полис Сбера",rub(c.sber_price));row(result,"Полис магазина",rub(c.store_price));
-    row(result,"Разница",c.savings==null?"Сравнение недоступно":rub(c.savings));row(result,"Вывод",c.summary);
+  const parser = globalThis.SberFutureParser;
+  const rub = (n) =>
+    typeof n === "number" && Number.isFinite(n)
+      ? new Intl.NumberFormat("ru-RU", {
+          style: "currency",
+          currency: "RUB",
+          maximumFractionDigits: 2,
+        }).format(n)
+      : "Не определено";
+  let product,
+    host,
+    shadow,
+    ui,
+    signature = "",
+    timer,
+    version = 0,
+    quoteVersion = 0,
+    busy = false;
+  const risks = [
+    ["damage", "Случайное повреждение"],
+    ["liquid", "Попадание жидкости"],
+    ["voltage", "Перепад напряжения"],
+  ];
+  function el(tag, text, cls) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
   }
-  async function analyze(){
-    if(busy)return;const situation=ui.input.value.trim();if(!situation){status("Опишите ситуацию.");ui.input.focus();return;}
-    if(!selected().length){status("Выберите хотя бы один риск в конструкторе.");return;}
-    const v=++version;busy=true;ui.analyze.disabled=true;ui.result.replaceChildren();ui.spinner.hidden=false;status(mode()==="mock"?"Подготовка демо-ответа…":"Запрос к серверу…");
-    try{const data=await request("analyze",{...payload(),user_situation:situation});if(v!==version||!ui)return;render(data);status(mode()==="mock"?"Демонстрационные данные, не ответ GigaChat.":"Ответ сервера получен.");}
-    catch(e){if(v===version&&ui)status("Ошибка: "+e.message);}
-    finally{if(v===version&&ui){busy=false;ui.analyze.disabled=false;ui.spinner.hidden=true;}}
+  function button(text, cls, fn) {
+    const b = el("button", text, cls);
+    b.type = "button";
+    b.addEventListener("click", fn);
+    return b;
   }
-  async function calculate(){
-    const v=++quoteVersion;ui.quote.textContent="Расчёт…";ui.buy.disabled=true;ui.policyPrice=null;
-    if(!selected().length){ui.quote.textContent="Выберите хотя бы один риск";return;}
-    try{const data=await request("calculate",{product_price:product.product_price,selected_risks:selected()});if(v!==quoteVersion||!ui)return;if(!Number.isFinite(data?.sber_price)||data.sber_price<0)throw new Error("Нет корректной цены");ui.policyPrice=data.sber_price;ui.quote.textContent=rub(data.sber_price);ui.buy.disabled=false;}
-    catch(e){if(v===quoteVersion&&ui)ui.quote.textContent="Не удалось рассчитать: "+e.message;}
+  function selected() {
+    return [...ui.risks.querySelectorAll("input:checked")].map((x) => x.value);
   }
-  function invalidate(){version++;busy=false;ui.analyze.disabled=false;ui.spinner.hidden=true;ui.result.replaceChildren();status("Параметры изменены. Проверьте ситуацию заново.");calculate();}
-  function mount(){
-    host=el("div");host.id="sber-future-extension-root";host.style.cssText="all:initial!important;position:fixed!important;bottom:24px!important;right:24px!important;z-index:2147483647!important;";document.documentElement.append(host);
-    shadow=host.attachShadow({mode:"open"});const css=el("link");css.rel="stylesheet";css.href=chrome.runtime.getURL("widget.css");shadow.append(css);
-    const launch=button("Защита техники","launch",()=>{panel.hidden=!panel.hidden;launch.setAttribute("aria-expanded",String(!panel.hidden));});launch.setAttribute("aria-expanded","false");
-    const panel=el("section",undefined,"panel");panel.hidden=true;panel.setAttribute("aria-label","Sber Future — демонстрационное расширение");
-    const header=el("header");header.append(el("div","Sber Future · демо","brand"),button("×","close",()=>{panel.hidden=true;launch.setAttribute("aria-expanded","false");launch.focus();}));panel.append(header);
-    panel.addEventListener("keydown",e=>{if(e.key==="Escape"){panel.hidden=true;launch.setAttribute("aria-expanded","false");launch.focus();}});
-    const body=el("div",undefined,"body");panel.append(body);
-    const title=el("h2"),price=el("p",undefined,"price"),storePrice=el("p",undefined,"muted");body.append(title,price,storePrice);
-    const label=el("label","Источник данных: ","mode");const modeSelect=el("select");for(const [v,t] of [["mock","Демо / Mock"],["api","Локальный API"]]){const o=el("option",t);o.value=v;modeSelect.append(o);}label.append(modeSelect);body.append(label);
-    const tabs=el("div",undefined,"tabs");tabs.setAttribute("role","tablist");const tabLab=button("Future Lab","tab",()=>showTab("lab")),tabConstructor=button("Конструктор","tab",()=>showTab("constructor"));for(const b of [tabLab,tabConstructor])b.setAttribute("role","tab");tabs.append(tabLab,tabConstructor);body.append(tabs);
-    const lab=el("section");lab.setAttribute("role","tabpanel");lab.append(el("h3","Что может случиться?"));
-    const chips=el("div",undefined,"chips"),input=el("textarea");input.placeholder="Например, случайно залил ноутбук водой";input.setAttribute("aria-label","Описание страховой ситуации");input.maxLength=1000;input.rows=3;
-    for(const t of ["Разбил экран","Залил жидкостью","Перепад напряжения"]){chips.append(button(t,"chip",()=>{input.value=t;input.focus();}));}
-    const analyzeButton=button("Проверить ситуацию","primary",analyze),spinner=el("div","Выполняется запрос…","spinner");spinner.hidden=true;
-    const result=el("div");lab.append(chips,input,analyzeButton,spinner,result);
-    const constructor=el("section");constructor.setAttribute("role","tabpanel");constructor.append(el("h3","Выберите риски"));const riskBox=el("div",undefined,"risks");
-    for(const [id,t] of risks){const l=el("label"),c=el("input");c.type="checkbox";c.value=id;c.checked=true;c.addEventListener("change",invalidate);l.append(c,el("span",t));riskBox.append(l);}
-    const quote=el("div",undefined,"quote");
-    const buy=button("Застраховать через Сбер ID","primary",()=>{
+  function mode() {
+    return ui.mode.value;
+  }
+  function request(action, payload) {
+    return chrome.runtime
+      .sendMessage({
+        type: "SBER_FUTURE_REQUEST",
+        action,
+        payload,
+        mode: mode(),
+      })
+      .then((r) => {
+        if (!r?.ok) throw new Error(r?.error || "Нет ответа от расширения");
+        return r.data;
+      });
+  }
+  function payload() {
+    return { ...product, selected_risks: selected() };
+  }
+  function status(text) {
+    ui.status.textContent = text;
+  }
+
+  function showTab(name) {
+    for (const [key, tab] of Object.entries(ui.nav)) {
+      const active = name === key;
+      ui[key].hidden = !active;
+      tab.tabIndex = active ? 0 : -1;
+      tab.setAttribute("aria-selected", String(active));
+    }
+    ui.body.scrollTop = 0;
+    ui.status.hidden = name === "emergency";
+  }
+  function resetLab() {
+    version++;
+    busy = false;
+    ui.spinner.hidden = true;
+    ui.analyze.disabled = false;
+    ui.result.replaceChildren();
+    status("");
+  }
+  function lifestyle() {
+    const chips = el("div", undefined, "chips lifestyle");
+    for (const [id, title] of [
+      ["daily", "Ношу с собой каждый день"],
+      ["family", "Дома есть дети / животные"],
+      ["stationary", "Стоит стационарно на столе"],
+    ]) {
+      const chip = button(title, "chip", () => {
+        if (ui.life.has(id)) ui.life.delete(id);
+        else if (ui.life.size < 2) ui.life.add(id);
+        else {
+          status("Можно выбрать до двух вариантов.");
+          return;
+        }
+        chip.setAttribute("aria-pressed", String(ui.life.has(id)));
+        resetLab();
+      });
+      chip.setAttribute("aria-pressed", "false");
+      chips.append(chip);
+    }
+    return chips;
+  }
+  function text(value) {
+    return typeof value === "string" && value.trim().length > 0;
+  }
+  function emergencyPanel() {
+    const panel = el("section"),
+      policy = el("input"),
+      incident = el("textarea"),
+      result = el("div"),
+      notice = el("p", undefined, "status"),
+      spinner = el("div", "Получаем помощь…", "spinner");
+    let generation = 0;
+    spinner.hidden = true;
+    notice.setAttribute("role", "status");
+    policy.maxLength = 120;
+    incident.rows = 3;
+    incident.maxLength = 2000;
+    function reset() {
+      generation++;
+      result.replaceChildren();
+      notice.textContent = "";
+      help.disabled = false;
+      spinner.hidden = true;
+      help.textContent = "Получить помощь";
+    }
+    const help = button("Получить помощь", "primary", async () => {
+      if (!policy.value.trim() || !incident.value.trim()) {
+        notice.textContent = "Заполните номер полиса и описание.";
+        return;
+      }
+      reset();
+      const token = generation;
+      spinner.hidden = false;
+      help.disabled = true;
+      try {
+        const data = await request("emergency", {
+          product_name: product.product_name,
+          policy_number: policy.value.trim(),
+          incident_description: incident.value.trim(),
+        });
+        if (token !== generation || !panel.isConnected) return;
+        const unsafe =
+          /(?:включите|отключите|разберите|разбирайте|вскройте|выньте|вытащите|просушите|высушите|потрогайте|подключите|зарядите|возьмите|подойдите|залейте|достаньте|выдерните|прикоснитесь|снимите крышку)/iu;
+        if (
+          unsafe.test(data?.calm_header) ||
+          data?.evidence_checklist?.some?.((item) => unsafe.test(item)) ||
+          unsafe.test(data?.ready_claim_text)
+        )
+          throw Error(
+            "Ответ требует проверки безопасности. Обратитесь к специалисту.",
+          );
+        if (
+          !text(data?.calm_header) ||
+          !Array.isArray(data.immediate_actions) ||
+          data.immediate_actions.length !== 3 ||
+          !data.immediate_actions.every(text) ||
+          !Array.isArray(data.evidence_checklist) ||
+          !data.evidence_checklist.length ||
+          !data.evidence_checklist.every(text) ||
+          !text(data.ready_claim_text)
+        )
+          throw Error("Некорректный ответ сервера");
+        const steps = el("ol");
+        const approved = [
+          "Отойдите от повреждённой техники.",
+          "Не прикасайтесь к устройству и проводам.",
+          "При опасности вызовите 112 из безопасного места.",
+        ];
+        // Treat external instructions as untrusted. Only reviewed steps are actionable.
+        const alternatives = [
+          [
+            "Отойдите на безопасное расстояние.",
+            "Уведите людей из опасной зоны.",
+          ],
+          ["Не трогайте повреждённое устройство.", "Не включайте устройство."],
+          [
+            "При угрозе жизни позвоните 112 из безопасного места.",
+            "Дождитесь помощи в безопасном месте.",
+          ],
+        ];
+        let safe = true;
+        data.immediate_actions.forEach((value, i) => {
+          const allowed =
+            value === approved[i] || alternatives[i].includes(value);
+          if (!allowed) safe = false;
+          steps.append(el("li", allowed ? value : approved[i]));
+        });
+        const draft = el("textarea");
+        draft.value = data.ready_claim_text;
+        draft.rows = 5;
+        draft.setAttribute("aria-label", "Черновик заявления");
+        const feedback = el("p");
+        feedback.setAttribute("role", "status");
+        const copy = button("Скопировать заявление", "primary", async () => {
+          try {
+            await navigator.clipboard.writeText(draft.value);
+            feedback.textContent = "Заявление скопировано";
+          } catch {
+            draft.focus();
+            draft.select();
+            feedback.textContent = "Нет доступа к буферу. Нажмите Ctrl+C.";
+          }
+        });
+        draft.oninput = () => {
+          feedback.textContent = "";
+          copy.disabled = !draft.value.trim();
+        };
+        result.append(
+          el("h3", data.calm_header),
+          steps,
+          el("h3", "Доказательства"),
+        );
+        for (const item of data.evidence_checklist) {
+          const label = el("label"),
+            box = el("input");
+          box.type = "checkbox";
+          label.append(box, el("span", item));
+          result.append(label);
+        }
+        result.append(
+          el("h3", "Проверьте и исправьте заявление"),
+          draft,
+          copy,
+          feedback,
+        );
+
+        notice.textContent =
+          (mode() === "mock" || data.demo
+            ? "Mock · учебный пример"
+            : "Ответ API") +
+          (safe ? "" : " · показаны общие меры безопасности");
+        notice.scrollIntoView({ block: "start" });
+      } catch (e) {
+        if (token === generation) {
+          notice.textContent = e.message;
+          help.textContent = "Повторить запрос";
+        }
+      } finally {
+        if (token === generation) {
+          help.disabled = false;
+          spinner.hidden = true;
+        }
+      }
+    });
+    for (const [field, title] of [
+      [policy, "Номер полиса"],
+      [incident, "Что произошло?"],
+    ]) {
+      const label = el("label", title);
+      label.append(field);
+      field.oninput = reset;
+      panel.append(label);
+    }
+    panel.append(
+      el(
+        "p",
+        "При дыме или угрозе удара током отойдите, не касайтесь техники и вызовите 112.",
+        "muted",
+      ),
+      help,
+      spinner,
+      notice,
+      result,
+    );
+    shadow.addEventListener("sber-future:policy", (e) => {
+      if (
+        e.detail?.product_name === product.product_name &&
+        text(e.detail.policy_number) &&
+        !policy.value
+      ) {
+        policy.value = e.detail.policy_number;
+        reset();
+      }
+    });
+    return { panel, reset };
+  }
+  function row(parent, label, value) {
+    const d = el("div", undefined, "detail");
+    d.append(
+      el("strong", label),
+      el("p", typeof value === "string" && value.trim() ? value : "Нет данных"),
+    );
+    parent.append(d);
+  }
+  function render(data) {
+    if (
+      !data ||
+      !["covered", "not_covered", "partial"].includes(data.verdict) ||
+      !text(data.human_explanation) ||
+      !text(data.verdict_title) ||
+      !text(data.rule_reference)
+    )
+      throw new Error("Некорректный формат ответа API");
+    const result = ui.result;
+    result.replaceChildren();
+    result.append(
+      el("div", data.verdict_title || "Результат", "verdict " + data.verdict),
+      el("p", data.human_explanation),
+    );
+    row(result, "Источник", data.rule_reference);
+
+    const score = data.need_score;
+    if (
+      text(score?.need_level) &&
+      text(score.recommendation_title) &&
+      text(score.reasoning)
+    ) {
+      const card = el("aside", undefined, "score");
+      if (mode() === "mock" || data.demo || data.source === "demo_cache")
+        card.append(el("small", "Демо · Mock"));
+      card.dataset.level = score.need_level;
+      card.append(
+        el("strong", score.recommendation_title),
+        el("p", score.reasoning),
+      );
+      result.prepend(card);
+    } else if (ui.life.size)
+      result.prepend(el("p", "Оценка необходимости недоступна.", "muted"));
+    const c = data.comparison || {},
+      prices = el("div", undefined, "prices");
+    row(prices, "Полис Сбера", rub(c.sber_price));
+    row(
+      prices,
+      "Магазин",
+      rub(product.store_insurance_price === null ? null : c.store_price),
+    );
+    result.append(prices);
+    if (
+      product.store_insurance_price != null &&
+      Number.isFinite(c.store_price) &&
+      Number.isFinite(c.sber_price) &&
+      Number.isFinite(c.savings)
+    ) {
+      row(result, "Разница", rub(c.savings));
+      if (text(c.summary)) result.append(el("p", c.summary));
+    } else result.append(el("p", "Сравнение недоступно", "muted"));
+    result.append(el("h3", "Подводные камни"));
+    for (const [key, title] of Object.entries({
+      claim_advice: "Как описать событие",
+      activation_terms: "Начало действия",
+      franchise: "Франшиза",
+      total_loss_and_wear: "Полная гибель и износ",
+    })) {
+      const item = el("details"),
+        value = data.pitfalls?.[key];
+      item.append(
+        el("summary", title),
+        el("p", text(value) ? value : "Нет данных"),
+      );
+      result.append(item);
+    }
+  }
+  async function analyze() {
+    if (busy) return;
+    const situation = ui.input.value.trim();
+    if (!situation) {
+      status("Опишите ситуацию.");
+      ui.input.focus();
+      return;
+    }
+    if (!selected().length) {
+      status("Выберите хотя бы один риск в конструкторе.");
+      return;
+    }
+    const v = ++version;
+    busy = true;
+    ui.analyze.disabled = true;
+    ui.result.replaceChildren();
+    ui.spinner.hidden = false;
+    status(mode() === "mock" ? "Подготовка демо-ответа…" : "Запрос к серверу…");
+    try {
+      const data = await request("analyze", {
+        ...payload(),
+        user_situation: situation,
+        ...(ui.life.size ? { user_lifestyle: [...ui.life] } : {}),
+      });
+      if (v !== version || !ui) return;
+      render(data);
+      if (!ui.lab.hidden) ui.result.scrollIntoView({ block: "start" });
+      status(
+        mode() === "mock" || data.demo || data.source === "demo_cache"
+          ? "Демонстрационные данные, не ответ GigaChat."
+          : "Ответ сервера получен.",
+      );
+    } catch (e) {
+      if (v === version && ui) {
+        status("Ошибка: " + e.message);
+        if (!ui.lab.hidden) ui.status.scrollIntoView({ block: "nearest" });
+      }
+    } finally {
+      if (v === version && ui) {
+        busy = false;
+        ui.analyze.disabled = false;
+        ui.spinner.hidden = true;
+      }
+    }
+  }
+  async function calculate() {
+    const v = ++quoteVersion;
+    ui.pricing.textContent = "";
+    ui.quote.textContent = "Расчёт…";
+    ui.buy.disabled = true;
+    ui.policyPrice = null;
+    if (!selected().length) {
+      ui.quote.textContent = "Выберите хотя бы один риск";
+      return;
+    }
+    try {
+      const data = await request("calculate", {
+        product_price: product.product_price,
+        selected_risks: selected(),
+      });
+      if (v !== quoteVersion || !ui) return;
+      if (!Number.isFinite(data?.sber_price) || data.sber_price < 0)
+        throw new Error("Нет корректной цены");
+      if (!Number.isFinite(data.base_price) || data.base_price < 0)
+        throw Error("Нет базовой цены");
+      ui.pricing.textContent =
+        "Базовая цена " +
+        rub(data.base_price) +
+        " · изменение " +
+        rub(data.sber_price - data.base_price);
+      ui.policyPrice = data.sber_price;
+      ui.quote.textContent = rub(data.sber_price);
+      ui.buy.disabled = false;
+    } catch (e) {
+      if (v === quoteVersion && ui)
+        ui.quote.textContent = "Не удалось рассчитать: " + e.message;
+    }
+  }
+  function invalidate() {
+    resetLab();
+    calculate();
+  }
+  function mount() {
+    host = el("div");
+    host.id = "sber-future-extension-root";
+    host.style.cssText =
+      "position:fixed!important;z-index:2147483647!important;";
+    document.documentElement.append(host);
+    shadow = host.attachShadow({ mode: "open" });
+    const css = el("link");
+    css.rel = "stylesheet";
+    css.href = chrome.runtime.getURL("widget.css");
+    shadow.append(css);
+    const launch = button("Защита техники", "launch", () => {
+      panel.hidden = !panel.hidden;
+      launch.setAttribute("aria-expanded", String(!panel.hidden));
+      if (!panel.hidden) tabs.querySelector('[aria-selected="true"]').focus();
+    });
+    launch.setAttribute("aria-expanded", "false");
+    const panel = el("section", undefined, "panel");
+    panel.hidden = true;
+    panel.setAttribute(
+      "aria-label",
+      "Sber Future — демонстрационное расширение",
+    );
+    const header = el("header");
+    header.append(
+      el("div", "Sber Future · демо", "brand"),
+      button("×", "close", () => {
+        panel.hidden = true;
+        launch.setAttribute("aria-expanded", "false");
+        launch.focus();
+      }),
+    );
+    header
+      .querySelector(".close")
+      .setAttribute("aria-label", "Закрыть помощника");
+    panel.append(header);
+    panel.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        panel.hidden = true;
+        launch.setAttribute("aria-expanded", "false");
+        launch.focus();
+      }
+    });
+    const body = el("div", undefined, "body");
+    panel.append(body);
+    const title = el("h2"),
+      price = el("p", undefined, "price"),
+      storePrice = el("p", undefined, "muted");
+    body.append(title, price, storePrice);
+    const label = el("label", "Источник данных: ", "mode");
+    const modeSelect = el("select");
+    for (const [v, t] of [
+      ["mock", "Демо / Mock"],
+      ["api", "Локальный API"],
+    ]) {
+      const o = el("option", t);
+      o.value = v;
+      modeSelect.append(o);
+    }
+    label.append(modeSelect);
+    body.append(label);
+    const tabs = el("div", undefined, "tabs");
+    tabs.setAttribute("role", "tablist");
+    const tabLab = button("Future Lab", "tab", () => showTab("lab")),
+      tabConstructor = button("Конструктор", "tab", () =>
+        showTab("constructor"),
+      );
+    for (const b of [tabLab, tabConstructor]) b.setAttribute("role", "tab");
+    tabs.append(tabLab, tabConstructor);
+    body.append(tabs);
+    const emergency = emergencyPanel();
+    const tabEmergency = button("Случилось ЧП", "tab", () =>
+      showTab("emergency"),
+    );
+    tabEmergency.setAttribute("role", "tab");
+    tabs.append(tabEmergency);
+    const nav = {
+      lab: tabLab,
+      constructor: tabConstructor,
+      emergency: tabEmergency,
+    };
+    tabs.onkeydown = (e) => {
+      const buttons = Object.values(nav),
+        i = buttons.indexOf(e.target);
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        const next =
+          buttons[
+            e.key === "Home"
+              ? 0
+              : e.key === "End"
+                ? 2
+                : (i + (e.key === "ArrowLeft" ? 2 : 1)) % 3
+          ];
+        next.click();
+        next.focus();
+      }
+    };
+    const lab = el("section");
+    lab.append(el("h3", "Как вы используете устройство?"), lifestyle());
+    lab.setAttribute("role", "tabpanel");
+    lab.append(el("h3", "Что может случиться?"));
+    const chips = el("div", undefined, "chips"),
+      input = el("textarea");
+    input.placeholder = "Например, случайно залил ноутбук водой";
+    input.setAttribute("aria-label", "Описание страховой ситуации");
+    input.maxLength = 1000;
+    input.rows = 2;
+    for (const t of ["Разбил экран", "Залил жидкостью", "Перепад напряжения"]) {
+      chips.append(
+        button(t, "chip", () => {
+          resetLab();
+          input.value = t;
+          input.focus();
+        }),
+      );
+    }
+    input.addEventListener("input", resetLab);
+    const analyzeButton = button("Проверить ситуацию", "primary", analyze),
+      spinner = el("div", "Выполняется запрос…", "spinner");
+    spinner.hidden = true;
+    const result = el("div", undefined, "result");
+    lab.append(chips, input, analyzeButton, spinner, result);
+    const constructor = el("section");
+    constructor.setAttribute("role", "tabpanel");
+    constructor.append(el("h3", "Выберите риски"));
+    const riskBox = el("div", undefined, "risks");
+    for (const [id, t] of risks) {
+      const l = el("label"),
+        c = el("input");
+      c.type = "checkbox";
+      c.value = id;
+      c.checked = true;
+      c.addEventListener("change", invalidate);
+      l.append(c, el("span", t));
+      riskBox.append(l);
+    }
+    const quote = el("div", undefined, "quote");
+    const pricing = el("p", undefined, "muted");
+    const buy = button("Застраховать через Сбер ID", "primary", () => {
+      if (
+        !selected().length ||
+        ui.policyPrice === null ||
+        signature !== JSON.stringify([location.pathname, product]) ||
+        JSON.stringify(parser.extract(document, location)) !==
+          JSON.stringify(product)
+      ) {
+        refresh();
+        return;
+      }
       // Integration hook for Viktor's checkout module; no credentials or real payment.
-      shadow.dispatchEvent(new CustomEvent("sber-future:checkout",{bubbles:true,detail:{...payload(),policy_price:ui.policyPrice,mode:mode()}}));
-      status("Демо: модуль оформления подключается Виктором. Оплата не выполнена.");
-    });buy.disabled=true;constructor.append(riskBox,el("p","Стоимость полиса"),quote,buy,el("p","Учебный прототип. Реальные полисы не оформляются.","muted"));
-    const st=el("p",undefined,"status");st.setAttribute("role","status");st.setAttribute("aria-live","polite");body.append(lab,constructor,st);
-    shadow.append(panel,launch);ui={title,price,storePrice,mode:modeSelect,lab,constructor,tabLab,tabConstructor,risks:riskBox,input,analyze:analyzeButton,spinner,result,quote,buy,status:st,policyPrice:null};
-    modeSelect.addEventListener("change",invalidate);showTab("lab");
+      shadow.dispatchEvent(
+        new CustomEvent("sber-future:checkout", {
+          bubbles: true,
+          detail: {
+            ...payload(),
+            ...(ui.life.size ? { user_lifestyle: [...ui.life] } : {}),
+            policy_price: ui.policyPrice,
+            mode: mode(),
+          },
+        }),
+      );
+      status(
+        "Демо: модуль оформления подключается Виктором. Оплата не выполнена.",
+      );
+    });
+    buy.disabled = true;
+    constructor.append(
+      riskBox,
+      pricing,
+      el("p", "Итоговая цена"),
+      quote,
+      buy,
+      el("p", "Учебный прототип. Реальные полисы не оформляются.", "muted"),
+    );
+    const st = el("p", undefined, "status");
+    st.setAttribute("role", "status");
+    st.setAttribute("aria-live", "polite");
+    body.append(lab, constructor, emergency.panel, st);
+    shadow.append(panel, launch);
+    ui = {
+      pricing,
+      life: new Set(),
+      body,
+      nav,
+      emergency: emergency.panel,
+      title,
+      price,
+      storePrice,
+      mode: modeSelect,
+      lab,
+      constructor,
+      tabLab,
+      tabConstructor,
+      risks: riskBox,
+      input,
+      analyze: analyzeButton,
+      spinner,
+      result,
+      quote,
+      buy,
+      status: st,
+      policyPrice: null,
+    };
+    for (const [key, tab] of Object.entries(nav)) {
+      ui[key].id = key;
+      ui[key].setAttribute("role", "tabpanel");
+      tab.id = "tab-" + key;
+      tab.setAttribute("aria-controls", key);
+      ui[key].setAttribute("aria-labelledby", tab.id);
+    }
+    modeSelect.addEventListener("change", () => {
+      emergency.reset();
+      invalidate();
+    });
+    showTab("lab");
   }
-  function refresh(){
-    const p=parser.extract(document,location);
-    const next=p?JSON.stringify([location.pathname,p]):"";
-    if(next===signature&&(!p||host?.isConnected))return;
-    signature=next;version++;quoteVersion++;busy=false;
-    if(!p){host?.remove();host=null;ui=null;product=null;return;}
-    product=p;if(!host?.isConnected)mount();ui.title.textContent=p.product_name;ui.price.textContent=rub(p.product_price);ui.storePrice.textContent="Страховка магазина: "+rub(p.store_insurance_price);invalidate();
+  function refresh() {
+    const p = parser.extract(document, location);
+    const next = p ? JSON.stringify([location.pathname, p]) : "";
+    if (next === signature && (!p || host?.isConnected)) return;
+    signature = next;
+    version++;
+    quoteVersion++;
+    busy = false;
+    if (!p) {
+      host?.remove();
+      host = null;
+      ui = null;
+      product = null;
+      return;
+    }
+    const wasOpen = host?.isConnected && ui && !ui.body.parentElement.hidden;
+    const previousMode = ui?.mode.value;
+    host?.remove();
+    product = p;
+    mount();
+    if (previousMode) ui.mode.value = previousMode;
+    if (wasOpen) shadow.querySelector(".launch").click();
+    ui.title.title = ui.title.textContent = p.product_name;
+    ui.price.textContent = rub(p.product_price);
+    ui.storePrice.textContent =
+      "Страховка магазина: " + rub(p.store_insurance_price);
+    invalidate();
   }
-  function schedule(){clearTimeout(timer);timer=setTimeout(refresh,250);}
-  const observer=new MutationObserver(records=>{if(records.some(r=>r.target!==host&&!host?.contains(r.target)))schedule();});
-  observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["content"]});
-  window.addEventListener("popstate",schedule);setInterval(refresh,2000);refresh();
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(refresh, 250);
+  }
+  const observer = new MutationObserver((records) => {
+    if (records.some((r) => r.target !== host && !host?.contains(r.target)))
+      schedule();
+  });
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["content"],
+  });
+  window.addEventListener("popstate", schedule);
+  setInterval(refresh, 2000);
+  refresh();
 })();
