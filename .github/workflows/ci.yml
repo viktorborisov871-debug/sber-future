@@ -27,3 +27,40 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q
+  extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate Manifest V3 and runtime files
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+          assert.equal(manifest.manifest_version, 3);
+          assert.ok(manifest.name.trim());
+          assert.match(manifest.version, /^\d+(\.\d+){0,3}$/);
+          assert.ok(manifest.content_scripts.length);
+          const files = [manifest.background.service_worker];
+          for (const script of manifest.content_scripts) {
+            assert.ok(script.matches.length && script.js.length);
+            files.push(...script.js, ...(script.css ?? []));
+          }
+          for (const entry of manifest.web_accessible_resources) {
+            files.push(...entry.resources);
+          }
+          for (const file of files) assert.ok(fs.statSync(file).isFile(), file);
+          NODE
+      - name: Check JavaScript syntax
+        run: |
+          for file in *.js tests/*.cjs; do
+            node --check "$file" || exit 1
+          done
+      - name: Run parser tests
+        run: node --test tests/parser.test.cjs
