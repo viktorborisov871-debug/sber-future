@@ -156,6 +156,7 @@ class GigaChatClient:
 
     async def complete(
         self, system: str, context: str, schema: dict[str, Any], *, max_tokens: int | None = None,
+        temperature: float = 0.1,
     ) -> str:
         payload = {
             "model": self._config.model,
@@ -164,7 +165,7 @@ class GigaChatClient:
                 {"role": "user", "content": context},
             ],
             "stream": False,
-            "temperature": 0.1,
+            "temperature": temperature,
             "response_format": {"type": "json_schema", "schema": schema, "strict": True},
         }
         if max_tokens is not None:
