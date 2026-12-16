@@ -1,0 +1,20 @@
+[
+  {
+    "id": "dev-drop",
+    "policy_version": "demo-v1",
+    "request": {"name": "Демо-смартфон", "value_rub": 40000, "description": "Уронил смартфон на пол, экран треснул.", "damage_rub": 55000},
+    "expected": {"decision": "approved", "event": "drop", "clauses": ["§ 1"], "payout_rub": 40000}
+  },
+  {
+    "id": "dev-theft",
+    "policy_version": "demo-v1",
+    "request": {"name": "Демо-смартфон", "value_rub": 40000, "description": "Смартфон украли из сумки в автобусе.", "damage_rub": 10000},
+    "expected": {"decision": "denied", "event": "theft", "clauses": ["§ 2"], "payout_rub": null}
+  },
+  {
+    "id": "dev-unclear",
+    "policy_version": "demo-v1",
+    "request": {"name": "Демо-смартфон", "value_rub": 40000, "description": "Со смартфоном что-то случилось, я не знаю что именно.", "damage_rub": 10000},
+    "expected": {"decision": null, "event": null, "clauses": [], "payout_rub": null}
+  }
+]
