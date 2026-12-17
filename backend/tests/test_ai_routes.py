@@ -96,6 +96,32 @@ def test_questionable_approval_requires_review(demo, description, event):
     assert result["status"] == "needs_information"
     assert result["decision"] is result["payout_rub"] is None
     assert result["missing_information"]
+    assert result["facts"]["event"] is None
+    calculator.assert_not_called()
+
+
+@pytest.mark.parametrize(("description", "event"), [
+    ("Экран треснул", "theft"),
+    ("Я не терял телефон", "lost"),
+    ("Я не потерял телефон", "lost"),
+    ("Я уронил телефон", "theft"),
+    ("Кражи нет", "theft"),
+])
+def test_unsubstantiated_exclusion_cannot_deny_claim(demo, description, event):
+    client, model, calculator = demo
+    model.response = draft("denied", event, description)
+    result = post_claim(client, description).json()
+    assert result["status"] == "needs_information"
+    assert result["decision"] is result["facts"]["event"] is None
+    assert not result["citations"] and result["missing_information"]
+    calculator.assert_not_called()
+
+
+def test_kettle_is_not_evidence_of_water_damage(demo):
+    client, model, calculator = demo
+    model.response = draft(event="water", excerpt="чайник")
+    result = post_claim(client, "Уронил чайник").json()
+    assert result["status"] == "needs_information"
     calculator.assert_not_called()
 
 
