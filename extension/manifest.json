@@ -27,7 +27,13 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "widget.css"
+        "widget.css",
+        "assets/builder.webp",
+        "assets/issued.webp",
+        "assets/lab.webp",
+        "assets/logo.png",
+        "assets/payment.webp",
+        "assets/saving.webp"
       ],
       "matches": [
         "https://*.ozon.ru/*",

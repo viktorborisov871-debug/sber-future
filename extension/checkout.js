@@ -120,7 +120,9 @@
         const download = el("a", "Скачать PDF-полис", "primary checkout-download");
         download.href = pdfUrl;
         download.download = policy.policy_number + ".pdf";
-        payment.replaceChildren(
+        const issued=el("div",undefined,"issued");
+        issued.append(el("small","Демо-оплата завершена"),el("h2","Полис оформлен"),el("strong",rub(data.policy_price)));
+        payment.replaceChildren(issued,
           el("p", "Полис " + policy.policy_number),
           el("p", (check.checked ? "Активировано сегодня · " : "Начало действия · ") + policy.starts),
           download,
@@ -137,7 +139,7 @@
       }
     });
     payment.append(el("p", demoName), label, start, progress, inspectionStatus, pay);
-    dialog.append(heading, el("p", data.product_name + " · " + rub(data.policy_price)), note, identity, payment, status);
+    dialog.append(heading, el("p", data.product_name + " · " + rub(data.policy_price),"payment-product"), note, identity, payment, status);
     const cleanup = () => {
       generation++;
       clearInterval(timer);
