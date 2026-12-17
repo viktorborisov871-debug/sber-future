@@ -1,6 +1,7 @@
 """Isolated test stand. Server-owned synthetic fixtures, no customer policies."""
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -26,6 +27,7 @@ EXAMPLES = [
 ]
 EMERGENCY = dict(product_name="Ноутбук ASUS", policy_number="SBER-2026-8841",
                  incident_description="Только что пролил чай на клавиатуру")
+ARCHIVE_TIME = "2026-12-16T17:22+05:00"
 LIFE = {"daily": "Ношу каждый день", "family": "Есть дети/животные", "stationary": "Стоит стационарно"}
 
 
@@ -60,7 +62,7 @@ def key(data, model):
     prompt = sos.PROMPT if isinstance(data, sos.EmergencyRequest) else v5.PROMPT
     parts = [type(data).__name__, prompt, v5.SETTINGS, model, data.model_dump(mode="json")]
     if isinstance(data, sos.EmergencyRequest):
-        parts.append("archive-2026-12-16T17:22+05:00")
+        parts.append("archive-" + ARCHIVE_TIME)
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -76,8 +78,14 @@ def replay(data, response):
         if data.model_dump() != EMERGENCY:
             raise HTTPException(404, "synthetic_example_only")
         result = sos.Help.model_validate_json(json.dumps(item))
+        # Verify the reviewed synthetic draft before hiding its historical timestamp.
+        recorded_at = datetime.fromisoformat(ARCHIVE_TIME)
+        expected = sos.format_help(data, sos.Incident(kind="liquid", excerpt="пролил чай"), recorded_at)
+        if result != expected:
+            raise HTTPException(409, "review_required")
+        draft = result.ready_claim_text.replace(recorded_at.strftime("%d.%m.%Y %H:%M %z"), "[дата и время]")
         return result.model_copy(update={"calm_header": "Учебная запись. " + result.calm_header,
-                                         "ready_claim_text": "Архивный пример, не отправлять. " + result.ready_claim_text})
+                                         "ready_claim_text": "Архивный пример, не отправлять. " + draft})
     result = v5.Analysis.model_validate(item)
     return result.model_copy(update={"verdict_title": "Учебная запись. " + result.verdict_title})
 
