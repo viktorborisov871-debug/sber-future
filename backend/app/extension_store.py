@@ -1,23 +1,36 @@
 import json
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from os import environ
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .policy_store import database
-
 INSPECTION_SECONDS = 15
 INSPECTION_WINDOW = 15 * 60
 DEMO_TZ = timezone(timedelta(hours=3))
+DATABASE = Path(__file__).resolve().parents[1] / "policies.sqlite3"
+
+
+@contextmanager
+def database(*, write=False):
+    connection = sqlite3.connect(environ.get("SBER_POLICY_DB", DATABASE))
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        if write:
+            connection.execute("BEGIN IMMEDIATE")
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def initialize():
     with database() as connection:
         connection.executescript("""
-            CREATE TABLE IF NOT EXISTS extension_events (
-                store TEXT NOT NULL, signal TEXT NOT NULL, count INTEGER NOT NULL,
-                PRIMARY KEY (store, signal)
-            );
             CREATE TABLE IF NOT EXISTS extension_inspections (
                 id TEXT PRIMARY KEY, checkout_id TEXT NOT NULL, started REAL NOT NULL
             );
@@ -25,23 +38,6 @@ def initialize():
                 checkout_id TEXT PRIMARY KEY, input TEXT NOT NULL, policy TEXT NOT NULL
             );
         """)
-
-
-def count_signals(store, *signals, connection=None):
-    if connection is None:
-        with database(write=True) as connection:
-            count_signals(store, *signals, connection=connection)
-        return
-    connection.executemany("""
-        INSERT INTO extension_events VALUES (?, ?, 1)
-        ON CONFLICT(store, signal) DO UPDATE SET count = count + 1
-    """, [(store, signal) for signal in signals])
-
-
-def statistics():
-    with database() as connection:
-        rows = connection.execute("SELECT store, signal, count FROM extension_events ORDER BY store, signal")
-        return [dict(row) for row in rows]
 
 
 def begin_inspection(checkout_id):
@@ -79,7 +75,4 @@ def issue(data):
                       ends=(starts + timedelta(days=365)).isoformat())
         connection.execute("INSERT INTO extension_policies VALUES (?, ?, ?)",
                            (checkout_id, submitted, json.dumps(policy)))
-        if data.store:
-            count_signals(data.store, "issued", "instant" if data.instant_activation else "standard",
-                          *(f"purchased_{risk}" for risk in data.selected_risks), connection=connection)
         return policy

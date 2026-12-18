@@ -1,4 +1,4 @@
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -6,15 +6,13 @@ from uuid import UUID, uuid4
 import pymupdf
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field, model_validator
-from starlette.concurrency import run_in_threadpool
 
 from . import extension_store
 from .ai import emergency
-from .ai.api import ai_http_error
 from .ai.future_lab import v5
-from .ai.future_lab.demo_terms import PROGRAM
+from .ai.future_lab.demo_terms import PROGRAM as DEMO_PROGRAM
 from .ai.future_lab.schemas import LabRequest, Name, Price, Risk
-from .ai.gigachat import GigaChatError
+from .ai.gigachat import GigaChatError, GigaChatUnavailable
 from .ai.schemas import Contract, Label
 from .ai.validation import InvalidAgentOutput
 
@@ -29,17 +27,14 @@ RISK_LABELS = {"damage": "Случайное повреждение", "liquid": 
 RATES = {"damage": 3, "liquid": Decimal("2.5"), "voltage": Decimal("1.5")}
 LIFESTYLES = {"daily": "Ношу каждый день", "family": "Есть дети/животные",
               "stationary": "Стоит стационарно, без детей и животных"}
-DEMO_PROGRAM = PROGRAM.model_copy(update={
-    "version": "checkout-demo-v5",
-    "clauses": tuple(clause.model_copy(update={
-        "version": "checkout-demo-v5",
-        "quote": "Защита начинается через 14 дней или сразу после демоосмотра и действует 365 дней.",
-    } if clause.kind == "activation" else {"version": "checkout-demo-v5"}) for clause in PROGRAM.clauses)
-    + (PROGRAM.clauses[0].model_copy(update={
-        "version": "checkout-demo-v5", "clause_id": "11", "event": "voltage",
-        "quote": "Повреждение от перепада напряжения входит в покрытие при выборе этого риска.",
-    }),),
-})
+
+
+def ai_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, GigaChatUnavailable):
+        return HTTPException(503, detail={"code": "gigachat_unavailable", "reason": str(error)})
+    if isinstance(error, GigaChatError):
+        return HTTPException(502, detail={"code": "gigachat_error", "reason": str(error)})
+    return HTTPException(502, detail={"code": "invalid_ai_response", "reason": str(error)})
 
 
 class Quote(Contract):
@@ -110,8 +105,6 @@ async def analyze(data: WidgetRequest, request: Request, response: Response):
         )
     else:
         lifestyle = choice or "Не указано"
-    await run_in_threadpool(extension_store.count_signals, data.store, "analyses",
-                            *(f"considered_{risk}" for risk in data.selected_risks))
     context = v5.Context(
         request=LabRequest(**data.model_dump(exclude={"user_lifestyle"})),
         lifestyle=lifestyle, demo=True, program=DEMO_PROGRAM,
@@ -174,9 +167,3 @@ def issue_policy(data: Issue):
         "X-Policy-Number": policy["number"],
         "X-Policy-Starts": policy["starts"],
     })
-
-
-@router.get("/dashboard/stats")
-def dashboard(response: Response):
-    response.headers["Cache-Control"] = "no-store"
-    return {"demo": True, "events": extension_store.statistics()}

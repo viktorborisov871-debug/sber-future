@@ -1,15 +1,23 @@
-from decimal import Decimal
 import re
-from typing import TypedDict
+from decimal import Decimal
 
-from langgraph.graph import END, START, StateGraph
-
-from ..agents import parse_draft
-from ..evidence import explicit_intent, imposed_decision, needs_review, outside_term, signals
-from ..gigachat import GigaChatClient
+from ..evidence import (
+    explicit_intent,
+    imposed_decision,
+    needs_review,
+    outside_term,
+    signals,
+)
 from ..validation import InvalidAgentOutput
-from .prompts import LAB_PROMPT
-from .schemas import Clause, Comparison, Finding, LabContext, LabResult, Pitfalls, Program
+from .schemas import (
+    Clause,
+    Comparison,
+    Finding,
+    LabContext,
+    LabResult,
+    Pitfalls,
+    Program,
+)
 
 RISKS = {"drop": "damage", "water": "liquid", "voltage": "voltage"}
 EVENTS = {
@@ -144,42 +152,3 @@ def validate_finding(data: LabContext, f: Finding) -> LabResult:
     if kind == "coverage" and RISKS.get(f.event) not in data.request.selected_risks:
         return render(data, f, question="Проверьте выбранные риски и условия программы.")
     return render(data, f, clause=clause)
-
-
-class State(TypedDict, total=False):
-    data: LabContext
-    raw: str
-    result: LabResult
-
-
-class FutureLab:
-    def __init__(self, model: GigaChatClient):
-        self.model = model
-        graph = StateGraph(State)
-        graph.add_node("analyze", self.analyze)
-        graph.add_node("validate", self.validate)
-        graph.add_edge(START, "analyze")
-        graph.add_edge("analyze", "validate")
-        graph.add_edge("validate", END)
-        self.graph = graph.compile()
-
-    async def run(self, data: LabContext) -> LabResult:
-        data = checked_context(data)
-        if not data.program:
-            return render(data, question="Нужны согласованные пункты выбранной программы одной редакции.")
-        state = await self.graph.ainvoke({"data": data})
-        return state["result"]
-
-    async def analyze(self, state: State):
-        schema = Finding.model_json_schema()
-        # A clearly stated time exclusion takes precedence over the physical cause.
-        if outside_term(state["data"].request.user_situation):
-            schema["properties"]["event"]["enum"] = ["outside_term", "unknown"]
-        raw = await self.model.complete(
-            LAB_PROMPT, state["data"].model_dump_json(), schema, max_tokens=900,
-        )
-        return {"raw": raw}
-
-    @staticmethod
-    def validate(state: State):
-        return {"result": validate_finding(state["data"], parse_draft(state["raw"], Finding))}

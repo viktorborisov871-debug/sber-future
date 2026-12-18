@@ -3,18 +3,6 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
   backend:
     runs-on: ubuntu-latest
     defaults:
@@ -72,18 +60,7 @@ jobs:
         run: |
           python -m pip install -r ../backend/requirements.txt
           npm install --no-save --no-package-lock playwright-core@1.62.1
-      - name: Build dashboard for browser tests
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-      - name: Check the extension, PDF and dashboard in Chrome
+      - name: Check extension and both PDF activation flows in Chrome
         env:
           SBER_BROWSER_EXECUTABLE: /usr/bin/google-chrome
-          SBER_DASHBOARD_URL: http://127.0.0.1:4173/dashboard.html
-        run: |
-          npm --prefix ../frontend run preview -- --host 127.0.0.1 --port 4173 --strictPort &
-          preview_pid=$!
-          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 "$SBER_DASHBOARD_URL" >/dev/null
-          node tests/browser.cjs
+        run: node tests/browser.cjs

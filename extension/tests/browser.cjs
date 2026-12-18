@@ -396,22 +396,10 @@ async function run(channel, executablePath) {
           assert.equal(await q("#emergency input").inputValue(), policyNumber);
           console.log(channel, fixture.store, instant ? "instant PDF PASS" : "standard PDF PASS");
         }
-        const stats = await fetch(apiOrigin + "/api/dashboard/stats").then((response) => response.json());
-        assert.ok(stats.events.some((item) => item.store === "ozon" && item.signal === "standard"));
-        assert.ok(stats.events.some((item) => item.store === "dns" && item.signal === "instant"));
-        if (process.env.SBER_DASHBOARD_URL) {
-          await page.goto(process.env.SBER_DASHBOARD_URL);
-          await page.getByRole("heading", { name: "Статистика защиты техники" }).waitFor();
-          const dnsRow = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "DNS" }) });
-          await dnsRow.waitFor();
-          assert.deepEqual(await dnsRow.getByRole("cell").allTextContents(), ["0", "1", "1"]);
-          await screenshot("dashboard");console.log(channel, "dashboard PASS");
-        }
       }, {
         app: "app.main:app",
         appDir: path.resolve(__dirname, "../../backend"),
-        env: { SBER_POLICY_DB: path.join(tempDb, "policies.sqlite3"), GIGACHAT_CREDENTIALS: "",
-          DATABASE_URL: "sqlite:///" + path.join(tempDb, "insurance.db") },
+        env: { SBER_POLICY_DB: path.join(tempDb, "policies.sqlite3"), GIGACHAT_CREDENTIALS: "" },
       });
     } finally {
       fs.rmSync(tempDb, { recursive: true, force: true });
