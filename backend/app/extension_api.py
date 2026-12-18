@@ -1,3 +1,5 @@
+import json
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from typing import Annotated, Literal
@@ -7,7 +9,7 @@ import pymupdf
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field, model_validator
 
-from . import extension_store
+from . import claims, extension_store
 from .ai import emergency
 from .ai.future_lab import v5
 from .ai.future_lab.demo_terms import PROGRAM as DEMO_PROGRAM
@@ -126,6 +128,46 @@ async def help_at_incident(data: emergency.EmergencyRequest, request: Request, r
         raise ai_http_error(error) from None
 
 
+@router.post("/emergency/claims", response_model=claims.Receipt)
+async def submit_claim(data: claims.Application, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await claims.submit(data, request.app.state.extension_model)
+    except (GigaChatError, InvalidAgentOutput) as error:
+        raise ai_http_error(error) from None
+
+
+class PolicySearch(Contract):
+    product_name: Name
+    store: Store
+    query: Annotated[str, Field(max_length=100)] = ""
+    page: Annotated[int, Field(ge=1)] = 1
+
+
+@router.post("/policy/search")
+def search_policies(data: PolicySearch, response: Response):
+    """Local demo database only. Never return the holder, checkout id or claim data."""
+    response.headers["Cache-Control"] = "no-store"
+    today = datetime.now(extension_store.DEMO_TZ).date().isoformat()
+    words = data.query.casefold().split()
+    items = []
+    with extension_store.database() as db:
+        for row in db.execute("SELECT policy FROM extension_policies ORDER BY rowid DESC"):
+            p = json.loads(row["policy"])
+            haystack = f'{p["product_name"]} {p["number"]} {p.get("store") or ""}'.casefold()
+            if not all(word in haystack for word in words):
+                continue
+            current = p["product_name"] == data.product_name and p.get("store") in (None, data.store)
+            status = "pending" if today < p["starts"] else "expired" if today >= p["ends"] else "active"
+            items.append(dict(number=p["number"], product_name=p["product_name"], store=p.get("store"),
+                              starts=p["starts"], ends=p["ends"], current=current, status=status))
+    items.sort(key=lambda p: (not p["current"], ("active", "pending", "expired").index(p["status"])))
+    size = 3
+    pages = max(1, (len(items) + size - 1) // size)
+    page = min(data.page, pages)
+    return {"items": items[(page - 1) * size:page * size], "page": page, "pages": pages, "total": len(items)}
+
+
 @router.post("/policy/inspection")
 def start_inspection(data: Checkout):
     return extension_store.begin_inspection(str(data.checkout_id))
@@ -138,7 +180,7 @@ def policy_pdf(policy):
         ("Номер", policy["number"]), ("Страхователь", policy["user_name"]),
         ("Устройство", policy["product_name"]), ("Стоимость устройства", f'{policy["product_price"]:,.2f} ₽'),
         ("Демо-премия", f'{policy["policy_price"]:,.2f} ₽'), ("Риски", labels),
-        ("Срок действия", f'{policy["starts"]} — {policy["ends"]}'),
+        ("Срок действия", f'{policy["starts"]} — {policy["ends"]} (не включая)'),
     ]
     details = "".join(f"<p><b>{key}</b><br>{escape(value)}</p>" for key, value in rows)
     with pymupdf.open() as document:
