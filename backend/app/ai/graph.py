@@ -5,6 +5,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter
 
 from .agents import ClaimAgent, parse_draft
+from .evidence import explicit_intent, imposed_decision, needs_review, outside_term, signals
 from .schemas import Citation, ClaimDraft, ClaimInput, ClaimResult, PayoutInput, Rubles
 from .validation import InvalidAgentOutput, validate_claim
 
@@ -48,6 +49,22 @@ class ClaimWorkflow:
         data = state["request"]
         draft = parse_draft(state["raw"], ClaimDraft)
         validate_claim(draft, data)
+        if draft.decision is not None:
+            facts = draft.facts
+            cues = signals(data.description)
+            mismatch = bool(cues) and (
+                cues != {facts.event} or facts.event not in signals(facts.event_excerpt)
+            )
+            # demo-v1 has no intent or repeat-claim exclusion. Never invent one.
+            if (mismatch or explicit_intent(data.description) or needs_review(data.description)
+                    or (outside_term(data.description) and data.terms.event_date is None)
+                    or (draft.decision == "approved" and imposed_decision(data.description))):
+                return {"result": ClaimResult(
+                    status="needs_information", policy_version=data.policy.version, decision=None,
+                    explanation="Обстоятельства требуют дополнительной проверки.",
+                    facts=facts, citations=(),
+                    missing_information=("Уточните причину повреждения, дату и были ли обращения по этому случаю.",),
+                )}
         if draft.decision == "approved":
             if data.verified_damage_rub is None:
                 return {"result": ClaimResult(
