@@ -75,12 +75,13 @@ async function run(channel, executablePath) {
     const widget = page.locator("#sber-future-extension-root");
     const q = (selector) => widget.locator(selector);
     const tab = (name) => q("#tab-" + name).click();
-    const product = async (host, name, price, insurance) => {
+    const product = async (host, name, price, insurance, longPage = false) => {
       await page.route("https://" + host + "/**", (route) =>
         route.fulfill({
           contentType: "text/html; charset=utf-8",
           body:
-            '<!DOCTYPE html><meta charset="utf-8"><style>body{font:18px Arial;background:#fafafa;margin:6%}h1{max-width:45%}</style><small>Тестовая карточка · ' +
+            (longPage ? '<style>body{height:8000px;min-width:1500px}</style>' : '<!DOCTYPE html>') +
+            '<meta charset="utf-8"><style>body{font:18px Arial;background:#fafafa;margin:6%}h1{max-width:45%}</style><small>Тестовая карточка · ' +
             host +
             "</small><h1>" +
             name +
@@ -170,6 +171,42 @@ async function run(channel, executablePath) {
     await widget.getByText("Демо: требуется проверка").waitFor();
     await page.unrouteAll({ behavior: "wait" });
 
+    await product(ozon.host, ozon.name, priceLabel(ozon.price), priceLabel(ozon.insurance), true);
+    assert.equal(await page.evaluate(() => document.compatMode), "BackCompat");
+    const drag = async (target, dx, dy) => {
+      const rect = await q(target).boundingBox();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 8 });
+      await page.mouse.up();
+    };
+    const position = () => q(".panel").boundingBox();
+    const before = await position();
+    await drag(".brand", -170, -30);
+    const moved = await position();
+    assert.ok(moved.y >= 0 && Math.abs(before.y - moved.y - 30) < 2);
+    assert.ok(Math.abs(before.x - moved.x - 170) < 2);
+    await drag(".resize.nw", -95, 110);
+    const sized = await position();
+    assert.ok(Math.abs(sized.width - moved.width - 95) < 2);
+    assert.ok(Math.abs(sized.height - moved.height + 110) < 2);
+    await drag(".resize.se", 40, 10);
+    const enlarged = await position();
+    assert.ok(Math.abs(enlarged.width - sized.width - 40) < 2);
+    await q(".close").click();
+    await drag(".launch", -180, -100);
+    assert.ok(await q(".panel").isHidden());
+    await q(".launch").click();
+    assert.equal((await position()).width, enlarged.width);
+    await page.setViewportSize({ width: 390, height: 650 });
+    await page.waitForTimeout(120);
+    const small = await widget.boundingBox();
+    assert.ok(small.x >= 0 && small.y >= 0 && small.x + small.width <= 390 && small.y + small.height <= 650);
+    await page.setViewportSize({ width: 1120, height: 1000 });
+    await page.waitForTimeout(100);
+    await q(".brand").dblclick();
+    assert.equal((await position()).width, before.width);
     await openProduct(ozon);
     const life = q(".lifestyle button");
     await life.first().click();
@@ -215,7 +252,7 @@ async function run(channel, executablePath) {
     await q("#emergency .primary").first().click();
     await q("#emergency ol").waitFor();
     assert.equal(await q("#emergency li").count(), 3);
-    assert.equal(await q("#emergency [type=checkbox]").count(), 3);
+    assert.equal(await q("#emergency [type=checkbox]:visible").count(), 3);
     await q(".draft summary").click();
     await screenshot("draft");
     await q("#emergency textarea").last().fill("Проверенный текст");
@@ -393,7 +430,20 @@ async function run(channel, executablePath) {
           const policyNumber = await issued.headerValue("x-policy-number");
           await dialog.getByRole("button", { name: "Закрыть" }).click();
           await tab("emergency");
-          assert.equal(await q("#emergency input").inputValue(), policyNumber);
+          assert.equal(await q("#emergency input").first().inputValue(), policyNumber);
+          if (!instant) {
+            await q(".pick-policy").click();
+            await q(".policy-dialog").waitFor();
+            await page.keyboard.type(policyNumber.slice(-5));
+            await page.waitForTimeout(600);
+            await page.keyboard.press("Enter");
+            await q(".selected-policy strong").waitFor();
+            assert.equal(await q(".selected-policy strong").innerText(), fixture.name);
+            await q("#emergency textarea").first().fill("Уронил устройство");
+            await q(".claim-form .continue").click();
+            await q(".claim-result.denied").waitFor();
+            assert.match(await q(".claim-result").innerText(), /защита не действовала/);
+          }
           console.log(channel, fixture.store, instant ? "instant PDF PASS" : "standard PDF PASS");
         }
       }, {

@@ -79,6 +79,7 @@
   }
 
   function showTab(name) {
+    if (name === "emergency") ui.updateClaimMode();
     for (const [key, tab] of Object.entries(ui.nav)) {
       const active = name === key;
       ui[key].hidden = !active;
@@ -122,6 +123,194 @@
   function text(value) {
     return typeof value === "string" && value.trim().length > 0;
   }
+  function policyPicker(onPick, manual) {
+    const dialog = el("dialog", undefined, "policy-dialog");
+    dialog.setAttribute("aria-label", "Мои демополисы");
+    const shell = el("div");
+    dialog.append(shell);
+    const root = shell.attachShadow({ mode: "closed" });
+    const css = el("link");
+    css.rel = "stylesheet";
+    css.href = chrome.runtime.getURL("widget.css");
+    const box = el("section", undefined, "picker");
+    const top = el("div", undefined, "picker-line");
+    const close = button("Закрыть", "secondary", () => dialog.close());
+    top.append(el("strong", "Мои демополисы"), close);
+    const search = el("input");
+    search.type = "search";
+    search.maxLength = 100;
+    search.placeholder = "Товар, магазин или часть номера";
+    search.setAttribute("aria-label", search.placeholder);
+    const note = el("small"), list = el("div"), nav = el("div", undefined, "picker-line");
+    note.setAttribute("role", "status");
+    let seq = 0, delay, page = 1;
+    const prev = button("← Назад", "secondary", () => load(page - 1));
+    const next = button("Далее →", "secondary", () => load(page + 1));
+    const count = el("span");
+    nav.append(prev, count, next);
+    box.append(top, search, note, list, nav, button("Ввести номер вручную", "secondary", () => {
+      dialog.close();
+      manual();
+    }));
+    root.append(css, box);
+    shadow.append(dialog);
+    function invalidate() {
+      seq++;
+      clearTimeout(delay);
+      list.replaceChildren();
+      nav.hidden = true;
+      note.textContent = "Ищем полисы…";
+    }
+    async function load(n) {
+      invalidate();
+      const token = seq;
+      try {
+        const data = await request("policies", {
+          store: product.store, product_name: product.product_name, query: search.value.trim(), page: n,
+        });
+        if (seq !== token || !dialog.open) return;
+        page = data.page;
+        note.textContent = data.total ? "Найдено полисов · " + data.total :
+          search.value ? "Совпадений нет. Попробуйте последние цифры номера." : "На этом компьютере пока нет полисов.";
+        for (const item of data.items) {
+          const pick = button(undefined, "picker-item", () => {
+            dialog.close();
+            onPick(item);
+          });
+          const name = el("strong", item.product_name);
+          name.title = item.product_name;
+          const caption = el("small", (item.store || "").toUpperCase() + " · " + item.number);
+          pick.append(name, caption, el("span", policyTiming(item) + (item.current ? " · Этот товар" : ""), item.status));
+          list.append(pick);
+        }
+        count.textContent = page + " / " + data.pages;
+        nav.hidden = data.pages <= 1;
+        prev.disabled = page <= 1;
+        next.disabled = page >= data.pages;
+      } catch (e) {
+        if (token === seq) note.textContent = "Список недоступен. Проверьте локальный API или введите номер вручную.";
+      }
+    }
+    search.oninput = () => {
+      invalidate();
+      delay = setTimeout(() => load(1), 180);
+    };
+    search.onkeydown = (e) => {
+      if (e.key === "Enter" && list.firstChild) list.firstChild.click();
+    };
+    dialog.onclose = invalidate;
+    return (e) => {
+      if (!e.isTrusted || mode() !== "api") return;
+      search.value = "";
+      dialog.showModal();
+      search.focus();
+      load(1);
+    };
+  }
+  function policyTiming(item) {
+    const date = (iso) => iso.split("-").reverse().join(".");
+    if (item.status === "pending") return "Начнёт действовать " + date(item.starts);
+    if (item.status === "expired") return "Истёк " + date(item.ends);
+    return "Действует до " + date(item.ends);
+  }
+  function claimForm(policy, incident, insured) {
+    const area = el("section", undefined, "claim-form");
+    const day = el("input"), cost = el("input"), broken = el("input");
+    const output = el("div");
+    output.setAttribute("role", "status");
+    const hint = el("small", "Для подачи заявления выберите «Локальный API» вверху.");
+    const fields = el("div");
+    day.type = "date";
+    day.value = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(new Date());
+    cost.type = "number";
+    cost.min = "0.01";
+    cost.max = "10000000";
+    cost.step = "0.01";
+    cost.placeholder = "Если известна, например 12 000";
+    broken.type = "checkbox";
+    const send = button("Отправить демозаявление", "continue", submit);
+    fields.append(el("p", "В заявление войдут номер полиса, товар, описание из поля «Что произошло?» и данные ниже. Черновик и список доказательств остаются у вас.", "muted"));
+    for (const [field, caption] of [[day, "Дата события (Москва)"], [cost, "Стоимость ремонта, ₽"]]) {
+      const label = el("label", caption);
+      label.append(field);
+      fields.append(label);
+    }
+    const diagnosis = el("label");
+    diagnosis.append(broken, el("span", "Сервис признал ремонт невозможным"));
+    fields.append(diagnosis, el("small", "Только учебные данные. Описание получит GigaChat. Заявление сохраняется на этом компьютере и не уходит страховщику."), send, output);
+    area.append(el("h3", "Заявление по полису"), hint, fields);
+    let version = 0;
+    function reset() {
+      version++;
+      output.replaceChildren();
+      output.className = "";
+      send.disabled = false;
+      send.textContent = "Отправить демозаявление";
+      cost.disabled = broken.checked;
+    }
+    fields.addEventListener("input", reset);
+    function updateMode() {
+      fields.hidden = mode() !== "api";
+      hint.hidden = !fields.hidden;
+    }
+    async function submit() {
+      reset();
+      if (!policy.value.trim() || !incident.value.trim() || !day.value) {
+        output.textContent = "Укажите номер полиса, описание и дату события.";
+        return;
+      }
+      if (!broken.checked && !cost.checkValidity()) {
+        output.textContent = "Укажите от 0,01 до 10 000 000 ₽ или оставьте поле пустым.";
+        return;
+      }
+      const token = version;
+      const repair = broken.checked || !cost.value ? null : cost.valueAsNumber;
+      send.disabled = true;
+      send.textContent = "Проверяем полис и обстоятельства…";
+      try {
+        const data = await request("claim", {
+          policy_number: policy.value.trim(),
+          product_name: insured().product_name,
+          store: insured().store || product.store,
+          incident_description: incident.value.trim(),
+          incident_date: day.value,
+          repair_cost: repair,
+          irreparable: broken.checked,
+        });
+        if (token !== version || !area.isConnected) return;
+        const titles = {
+          approved: "Ремонт одобрен",
+          denied: "Отказ в возмещении",
+          needs_information: "Нужны уточнения",
+          review: "Нужна ручная проверка",
+        };
+        if (data?.demo !== true || !Object.hasOwn(titles, data.status) ||
+            !text(data.claim_number) || !text(data.reason) ||
+            (data.status === "approved" && ![repair, data.limit, data.deductible, data.reimbursement].every(Number.isFinite)))
+          throw Error("Ответ сервера неполный. Повторите отправку.");
+        output.className = "claim-result " + data.status;
+        output.append(el("small", "Демо · зарегистрировано " + data.claim_number),
+          el("h3", titles[data.status]), el("p", data.reason));
+        if (data.status === "approved") {
+          output.append(el("strong", "На ремонт — " + rub(data.reimbursement)),
+            el("p", "Ремонт " + rub(repair) + " · лимит " + rub(data.limit) + " · франшиза " + rub(data.deductible)),
+            el("small", "Из меньшей суммы ремонта и лимита вычитаем франшизу. Минимум — 0 ₽."));
+        } else if (data.status === "denied") {
+          output.append(el("strong", "Возмещение — 0 ₽"));
+        }
+        if (text(data.reference)) output.append(el("p", data.reference, "muted"));
+        output.append(el("small", "Учебная оценка. Реальной выплаты нет."));
+        send.textContent = "Для повторной оценки измените данные";
+        output.scrollIntoView({ block: "nearest" });
+      } catch (e) {
+        if (token !== version) return;
+        output.textContent = e.message;
+        send.disabled = false;
+        send.textContent = "Повторить отправку";
+      }
+    }
+    return { area, reset, updateMode };
+  }
   function emergencyPanel() {
     const panel = el("section"),
       policy = el("input"),
@@ -129,6 +318,32 @@
       result = el("div"),
       notice = el("p", undefined, "status"),
       spinner = el("div", "Получаем помощь…", "spinner");
+    let selectedPolicy = null;
+    const insured = () => selectedPolicy || product;
+    const form = claimForm(policy, incident, insured);
+    const selectedInfo = el("div", undefined, "selected-policy");
+    function selectPolicy(item) {
+      selectedPolicy = item;
+      selectedInfo.replaceChildren();
+      if (item) {
+        selectedInfo.append(el("strong", item.product_name), el("small", policyTiming(item), item.status));
+      }
+      form.reset();
+      reset();
+    }
+    const choose = button("Мои полисы", "pick-policy", policyPicker((item) => {
+      policy.value = item.number;
+      selectPolicy(item);
+      incident.focus();
+    }, () => {
+      policy.focus();
+      policy.select();
+    }));
+    const updateMode = form.updateMode;
+    form.updateMode = () => {
+      updateMode();
+      choose.hidden = mode() !== "api";
+    };
     let generation = 0;
     spinner.hidden = true;
     notice.setAttribute("role", "status");
@@ -154,7 +369,7 @@
       help.disabled = true;
       try {
         const data = await request("emergency", {
-          product_name: product.product_name,
+          product_name: insured().product_name,
           policy_number: policy.value.trim(),
           incident_description: incident.value.trim(),
         });
@@ -192,6 +407,7 @@
             "Отойдите на безопасное расстояние.",
             "Уведите людей из опасной зоны.",
             "Оставайтесь в безопасном месте, не преследуйте подозреваемых.",
+            "Запишите, где устройство было у вас в последний раз.",
           ],
           [
             "Не трогайте повреждённое устройство.",
@@ -202,6 +418,13 @@
             "При угрозе жизни позвоните 112 из безопасного места.",
             "Дождитесь помощи в безопасном месте.",
             "При подозрении на кражу обратитесь в полицию.",
+            "Свяжитесь со службой находок.",
+            "Сообщите сервису, какая жидкость попала на устройство.",
+            "Запишите время сбоя и сохраните уведомление об аварии.",
+            "Запишите высоту падения и тип поверхности.",
+            "Опишите, где на экране появилось повреждение.",
+            "Уточните в сервисе стоимость диагностики и ремонта.",
+            "Запишите, когда вы впервые заметили проблему.",
           ],
         ];
         let safe = true;
@@ -234,8 +457,14 @@
         result.append(
           el("h3", data.calm_header),
           steps,
-          el("h3", "Доказательства"),
         );
+        if (text(data.follow_up) && !unsafe.test(data.follow_up)) {
+          const advice = el("div", undefined, "sos-advice");
+          advice.append(el("strong", "Что уточнить в заявлении"), el("p", data.follow_up),
+            button("Дополнить описание", "secondary", () => incident.focus()));
+          result.append(advice);
+        }
+        result.append(el("h3", "Что подготовить"));
         for (const item of data.evidence_checklist) {
           const label = el("label"),
             box = el("input");
@@ -256,7 +485,7 @@
         notice.textContent =
           (mode() === "mock" || data.demo
             ? "Mock · учебный пример"
-            : "Ответ API") +
+            : "Памятка по вашему описанию") +
           (safe ? "" : " · показаны общие меры безопасности");
         notice.scrollIntoView({ block: "start" });
       } catch (e) {
@@ -277,9 +506,18 @@
       [incident, "Что произошло?"],
     ]) {
       const label = el("label", title);
+      if (field === policy) {
+        policy.placeholder = "Или введите номер";
+        const line = el("div", undefined, "policy-line");
+        line.append(label, choose);
+        label.append(field);
+        panel.append(line, selectedInfo);
+        field.oninput = () => selectPolicy(null);
+        continue;
+      }
       label.append(field);
       if (field === incident) label.append(counter(field));
-      field.oninput = reset;
+      field.oninput = () => { reset(); form.reset(); };
       panel.append(label);
     }
     panel.append(
@@ -289,17 +527,39 @@
         "muted",
       ),
       help,
+      el("small", "Подсказки и список документов. Для решения отправьте заявление ниже.", "muted"),
       spinner,
       notice,
       result,
+      form.area,
     );
     function usePolicy(number) {
-      if (!policy.value) {
+      if (!policy.value || policy.dataset.issued === policy.value) {
         policy.value = number;
-        reset();
+        policy.dataset.issued = number;
+        selectPolicy(null);
       }
     }
-    return { panel, reset, usePolicy };
+    async function suggestPolicy() {
+      if (mode() !== "api" || policy.value || incident.value) return;
+      const token = generation;
+      try {
+        const data = await request("policies", {
+          store: product.store, product_name: product.product_name, query: "", page: 1,
+        });
+        if (token !== generation || !panel.isConnected || panel.hidden || policy.value ||
+            incident.value || mode() !== "api" || shadow.activeElement === policy) return;
+        const active = data.items.filter((item) => item.current && item.status === "active");
+        // All active matches sort first, so one match on page one means exactly one overall.
+        if (active.length === 1) {
+          policy.value = active[0].number;
+          selectPolicy(active[0]);
+        }
+      } catch {
+        // Manual entry remains available if the local list cannot be loaded.
+      }
+    }
+    return { panel, reset, usePolicy, form, suggestPolicy };
   }
   function row(parent, label, value) {
     const d = el("div", undefined, "detail");
@@ -522,11 +782,151 @@
     resetLab();
     calculate();
   }
+  // Anchor the window to the launcher when opening, closing or changing products.
+  let placement, detachWindow, interacting = false;
+  function movableWindow(root, panel, header, launch) {
+    const surface = panel.parentElement;
+    const modeLabel = header.querySelector(".mode");
+    const picker = modeLabel.querySelector("select");
+    const gap = 8;
+    const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+    function bounds() {
+      // In quirks mode the root element can be as tall as the entire catalog.
+      const viewport = document.compatMode === "BackCompat" ? document.body : document.documentElement;
+      const width = Math.min(window.innerWidth, viewport?.clientWidth || window.innerWidth);
+      const height = Math.min(window.innerHeight, viewport?.clientHeight || window.innerHeight);
+      return { right: width - gap, bottom: height - gap };
+    }
+    function fit() {
+      if (!placement || !root.isConnected) return;
+      const { right, bottom } = bounds();
+      const w = Math.max(1, right - gap);
+      const h = Math.max(1, bottom - gap - launch.offsetHeight - 12);
+      if (placement.width) panel.style.width = Math.min(w, placement.width) + "px";
+      if (placement.height) {
+        panel.style.maxHeight = h + "px";
+        panel.style.height = Math.min(h, placement.height) + "px";
+      }
+      const x = clamp(placement.right, root.offsetWidth + gap, right);
+      const y = clamp(placement.bottom, root.offsetHeight + gap, bottom);
+      root.style.right = right + gap - x + "px";
+      root.style.bottom = bottom + gap - y + "px";
+    }
+    function resetPosition() {
+      placement = undefined;
+      root.style.right = root.style.bottom = "";
+      panel.style.width = panel.style.height = panel.style.maxHeight = "";
+    }
+    const hint = "Перетащите окно. Двойной щелчок вернёт исходный размер и положение.";
+    header.querySelector(".brand").title = hint;
+    launch.title = "Нажмите, чтобы открыть или свернуть. Потяните, чтобы переместить.";
+    header.addEventListener("dblclick", (e) => {
+      if (!e.target.closest("button, label, select")) resetPosition();
+    });
+    let drag, moved = false, frame = 0;
+    function paint() {
+      frame = 0;
+      if (!drag || !moved) return;
+      if (drag.edge) {
+        fit();
+        return;
+      }
+      // Move the existing layer. Commit layout coordinates only on release.
+      const dx = placement.right - drag.rect.right;
+      const dy = placement.bottom - drag.rect.bottom;
+      surface.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
+    }
+    function finish() {
+      if (!drag) return;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      drag.node.classList.remove("moving");
+      drag = null;
+      interacting = false;
+      surface.style.transform = surface.style.willChange = "";
+      modeLabel.removeAttribute("data-drag-label");
+      if (moved) fit();
+      schedule();
+    }
+    function handle(node, edge = "") {
+      node.addEventListener("pointerdown", (e) => {
+        if (!e.isPrimary || e.button !== 0 || drag ||
+            (node === header && e.target.closest("button, label, select"))) return;
+        moved = false;
+        drag = { node, edge, limit: bounds(), id: e.pointerId, x: e.clientX, y: e.clientY,
+          rect: root.getBoundingClientRect(), extra: root.offsetHeight - panel.offsetHeight };
+        node.setPointerCapture(e.pointerId);
+        interacting = true;
+        if (!edge) surface.style.willChange = "transform";
+      });
+      node.addEventListener("pointermove", (e) => {
+        if (!drag || drag.id !== e.pointerId) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        if (!moved && !edge) {
+          node.classList.add("moving");
+          // A native select can force layout on every transform in Chromium.
+          if (!panel.hidden) modeLabel.dataset.dragLabel = picker.selectedOptions[0].text;
+        }
+        moved = true;
+        const r = drag.rect, limit = drag.limit;
+        if (!edge) {
+          placement = { ...placement,
+            right: clamp(r.right + dx, gap + r.width, limit.right),
+            bottom: clamp(r.bottom + dy, gap + r.height, limit.bottom) };
+        } else {
+          const minW = Math.min(340, r.width), minH = Math.min(270 + drag.extra, r.height);
+          const left = edge.includes("w") ? clamp(r.left + dx, gap, r.right - minW) : r.left;
+          const top = edge.includes("n") ? clamp(r.top + dy, gap, r.bottom - minH) : r.top;
+          const right = edge.includes("e") ? clamp(r.right + dx, left + minW, limit.right) : r.right;
+          const bottom = edge.includes("s") ? clamp(r.bottom + dy, top + minH, limit.bottom) : r.bottom;
+          placement = { right, bottom, width: right - left, height: bottom - top - drag.extra };
+        }
+        if (!frame) frame = requestAnimationFrame(paint);
+      });
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+        node.addEventListener(type, (e) => {
+          if (drag?.id === e.pointerId) finish();
+        });
+      }
+    }
+    launch.addEventListener("click", (e) => {
+      if (moved && e.detail) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+    handle(launch);
+    handle(header);
+    for (const edge of ["n", "s", "e", "w", "nw", "ne", "sw", "se"]) {
+      const grip = el("div", undefined, "resize " + edge);
+      grip.title = "Изменить размер";
+      panel.append(grip);
+      handle(grip, edge);
+    }
+    const resize = new ResizeObserver(() => {
+      if (!drag) fit();
+    });
+    resize.observe(root);
+    function onResize() {
+      if (drag) finish();
+      fit();
+    }
+    window.addEventListener("resize", onResize);
+    window.addEventListener("blur", finish);
+    fit();
+    return () => {
+      resize.disconnect();
+      finish();
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", finish);
+    };
+  }
   function mount() {
     host = el("div");
     host.id = "sber-future-extension-root";
     host.style.cssText =
-      "position:fixed!important;z-index:2147483647!important;";
+      "position:fixed!important;z-index:2147483647!important;width:max-content!important;";
     document.documentElement.append(host);
     shadow = host.attachShadow({ mode: "open" });
     const css = el("link");
@@ -598,9 +998,10 @@
     tabs.append(tabLab, tabConstructor);
     panel.insertBefore(tabs, body);
     const emergency = emergencyPanel();
-    const tabEmergency = button("Случилось ЧП", "tab", () =>
-      showTab("emergency"),
-    );
+    const tabEmergency = button("Случилось ЧП", "tab", (event) => {
+      showTab("emergency");
+      if (event.isTrusted) emergency.suggestPolicy();
+    });
     tabEmergency.setAttribute("role", "tab");
     tabEmergency.prepend(el("span", "SOS", "sos"));
     tabs.append(tabEmergency);
@@ -723,7 +1124,10 @@
     st.setAttribute("role", "status");
     st.setAttribute("aria-live", "polite");
     body.append(lab, constructor, emergency.panel, st);
-    shadow.append(panel, launch);
+    const surface = el("div", undefined, "window-surface");
+    surface.append(panel, launch);
+    shadow.append(surface);
+    detachWindow = movableWindow(host, panel, header, launch);
     ui = {
       start,
       headline,
@@ -733,6 +1137,7 @@
       body,
       nav,
       emergency: emergency.panel,
+      updateClaimMode: emergency.form.updateMode,
       title,
       price,
       storePrice,
@@ -760,15 +1165,20 @@
     }
     modeSelect.addEventListener("change", () => {
       emergency.reset();
+      emergency.form.reset();
+      emergency.form.updateMode();
       invalidate();
     });
     showTab("lab");
   }
   function refresh() {
+    if (interacting && host?.isConnected) return;
     const p = parser.extract(document, location);
     const next = p ? JSON.stringify([location.pathname, p]) : "";
     if (next === signature && (!p || host?.isConnected)) return;
     signature = next;
+    detachWindow?.();
+    detachWindow = undefined;
     closeCheckout?.();
     closeCheckout = undefined;
     version++;
