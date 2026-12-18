@@ -37,6 +37,11 @@ def initialize():
             CREATE TABLE IF NOT EXISTS extension_policies (
                 checkout_id TEXT PRIMARY KEY, input TEXT NOT NULL, policy TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS extension_claims (
+                fingerprint TEXT PRIMARY KEY,
+                checkout_id TEXT NOT NULL REFERENCES extension_policies(checkout_id),
+                submitted_at TEXT NOT NULL, application TEXT NOT NULL, result TEXT NOT NULL
+            );
         """)
 
 

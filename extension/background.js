@@ -3,6 +3,8 @@ const API = "http://127.0.0.1:8000";
 const API_TIMEOUT_MS = 60_000;
 const paths = {
   emergency: "/api/emergency/help",
+  claim: "/api/emergency/claims",
+  policies: "/api/policy/search",
   analyze: "/api/future-lab/analyze",
   calculate: "/api/policy/calculate",
   inspect: "/api/policy/inspection",
@@ -102,6 +104,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     !payload ||
     (checkoutAction
       ? mode !== "api" || typeof payload.checkout_id !== "string"
+      : action === "policies"
+      ? mode !== "api" || typeof payload.product_name !== "string"
+      : action === "claim"
+      ? mode !== "api" || !emergencyValid || !payload.incident_date
       : action === "emergency"
       ? !emergencyValid
       : !Number.isFinite(payload.product_price) ||
@@ -135,6 +141,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         if (!response.ok) {
           const error = await response.json().catch(() => null);
+          if (action === "claim") {
+            if (typeof error?.detail === "string") throw new Error(error.detail);
+            throw new Error(response.status === 422
+              ? "Проверьте поля заявления."
+              : "Не удалось получить решение. Повторите отправку с теми же данными.");
+          }
           const detail = typeof error?.detail === "string" ? " " + error.detail : "";
           throw new Error("Локальный API вернул HTTP " + response.status + "." + detail);
         }

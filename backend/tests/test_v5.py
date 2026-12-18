@@ -92,6 +92,21 @@ def test_emergency(client):
     assert model.complete.await_count == 1
 
 
+def test_personal_help(client):
+    model = main.app.state.extension_model
+    data = dict(product_name="Видеокарта RTX 5090", policy_number="PRIVATE", incident_description="Видеокарта упала со стола.")
+    model.complete.return_value = '{"kind":"drop","excerpt":"упала","summary":"Видеокарта упала со стола."}'
+    result = client.post(SOS, json=data).json()
+    assert result["calm_header"] == data["incident_description"]
+    assert "высоты" in result["follow_up"] and "видеокарты" in result["evidence_checklist"][2]
+    assert "PRIVATE" not in str(model.complete.await_args) and "5090" not in str(model.complete.await_args)
+    model.complete.return_value = '{"kind":"drop","excerpt":"упала","summary":"Видеокарта упала, включите её."}'
+    result = client.post(SOS, json=data).json()
+    assert "включите" not in result["calm_header"]
+    result = client.post(SOS, json={**data, "incident_description":"Видеокарта упала и дымится."}).json()
+    assert "112" in result["immediate_actions"][2]
+
+
 @pytest.mark.parametrize("raw", ["{}", "bad", "```json\n{}\n```", '{"kind":"drop","excerpt":"чай"}'])
 def test_invalid(client, raw):
     main.app.state.extension_model.complete.return_value = raw

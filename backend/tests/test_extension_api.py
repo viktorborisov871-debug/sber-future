@@ -124,12 +124,14 @@ def test_invalid_analysis_rejected_before_provider(client, changes):
 def test_extension_routes_and_storage(client):
     assert client.get("/api/health").json() == {"status": "ok"}
     assert set(client.get("/openapi.json").json()["paths"]) == {
-        "/api/health", "/api/policy/calculate", "/api/policy/inspection",
-        "/api/policy/issue", "/api/future-lab/analyze", "/api/emergency/help",
+        "/api/health", "/api/policy/calculate", "/api/policy/inspection", "/api/emergency/claims",
+        "/api/policy/issue", "/api/future-lab/analyze", "/api/emergency/help", "/api/policy/search",
     }
     with database() as connection:
         tables = connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        assert {row["name"] for row in tables} == {"extension_inspections", "extension_policies"}
+        assert {row["name"] for row in tables} == {
+            "extension_inspections", "extension_policies", "extension_claims"
+        }
 
 
 def test_existing_database_is_preserved(client):
@@ -139,3 +141,23 @@ def test_existing_database_is_preserved(client):
     extension_store.initialize()
     with database() as connection:
         assert connection.execute("SELECT id FROM unrelated").fetchone()[0] == 42
+
+
+def test_policy_search(client):
+    url = "/api/policy/search"
+    query = {"store": "ozon", "product_name": "Планшет"}
+    assert client.post(url, json=query).json()["total"] == 0
+    today = datetime.now(extension_store.DEMO_TZ).date()
+    with database(write=True) as db:
+        for i, offset in enumerate([0, 14, -400, 0, 0, 0, 0]):
+            start = today + timedelta(days=offset)
+            policy = dict(number=f"SBER-DEMO-{i}", starts=str(start), ends=str(start + timedelta(days=365)),
+                          user_name="private", store="ozon" if i < 3 else "dns",
+                          product_name="Планшет" if i < 3 else "Ноутбук")
+            db.execute("INSERT INTO extension_policies VALUES (?, ?, ?)", (str(i), "{}", json.dumps(policy)))
+    first = client.post(url, json=query)
+    assert first.headers["cache-control"] == "no-store" and "private" not in first.text
+    assert [item["status"] for item in first.json()["items"]] == ["active", "pending", "expired"]
+    assert len(client.post(url, json={**query, "page": 3}).json()["items"]) == 1
+    filtered = client.post(url, json={**query, "query": "DNS ноут -6"}).json()
+    assert filtered["total"] == 1 and filtered["items"][0]["number"] == "SBER-DEMO-6"
