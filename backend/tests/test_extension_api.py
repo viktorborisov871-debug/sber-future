@@ -111,3 +111,16 @@ def test_issue_policy_waiting_and_immediate_with_server_time_and_idempotency(cli
     stats = client.get("/api/dashboard/stats").json()["events"]
     assert {"store": "dns", "signal": "issued", "count": 2} in stats
     assert {"store": "dns", "signal": "instant", "count": 1} in stats
+
+
+@pytest.mark.parametrize("changes", [
+    {"user_lifestyle": ["daily", "daily"]},
+    {"selected_risks": ["damage", "damage"]},
+    {"product_price": 0},
+    {"user_situation": " "},
+])
+def test_invalid_analysis_does_not_change_dashboard(client, changes):
+    payload = {"store": "dns", "product_name": "Монитор", "product_price": 18000,
+               "user_situation": "Уронил монитор", **changes}
+    assert client.post("/api/future-lab/analyze", json=payload).status_code == 422
+    assert client.get("/api/dashboard/stats").json()["events"] == []

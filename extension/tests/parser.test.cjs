@@ -25,3 +25,25 @@ test("Категория JSON-LD и отсутствие цены страхов
   data.offers = { lowPrice: 5000, highPrice: 9000 };
   assert.equal(extract(doc, location), null);
 });
+
+test("Карточка DNS, маршрут и ограничения API", () => {
+  const product = { "@type": "Product", name: "Монитор", offers: { price: 18000 } };
+  const doc = {
+    querySelectorAll: (s) =>
+      s.startsWith("script") ? [{ textContent: JSON.stringify(product) }] : [],
+    querySelector: () => null,
+  };
+  const loc = { hostname: "www.dns-shop.ru", pathname: "/product/abc/" };
+  assert.equal(extract(doc, loc).store, "dns");
+  assert.equal(extract(doc, { ...loc, pathname: "/product/" }), null);
+  assert.equal(extract(doc, { ...loc, hostname: "notdns-shop.ru" }), null);
+  for (const price of [0, 10000001, 42.321]) {
+    product.offers.price = price;
+    assert.equal(extract(doc, loc), null);
+  }
+  product.offers.price = 18000;
+  for (const name of ["   ", {}, "a".repeat(501)]) {
+    product.name = name;
+    assert.equal(extract(doc, loc), null);
+  }
+});

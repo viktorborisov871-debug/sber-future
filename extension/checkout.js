@@ -10,6 +10,14 @@
     const heading = el("div", undefined, "checkout-header");
     heading.append(title, close);
     const note = el("p", "Демо Сбер ID и SberPay. Для PDF нужен локальный сервер.", "muted");
+    if (data.mode === "mock") {
+      note.textContent = "В Mock запросы не отправляются. Закройте окно, выберите «Локальный API» и дождитесь пересчёта для оформления PDF.";
+      dialog.append(heading, el("p", data.product_name + " · " + rub(data.policy_price)), note);
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      shadow.append(dialog);
+      dialog.showModal();
+      return () => dialog.remove();
+    }
     const demoName = "Иванов И. И. (демо)";
     const identity = button("Продолжить с демо Сбер ID", "primary", () => {
       identity.hidden = true;

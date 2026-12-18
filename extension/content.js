@@ -365,7 +365,7 @@
     const c = data.comparison;
     if (
       Number.isFinite(product.store_insurance_price) &&
-      Number.isFinite(c?.store_price) && c.store_price > 0 &&
+      c?.store_price === product.store_insurance_price && c.store_price > 0 &&
       Number.isFinite(c.sber_price) && c.sber_price >= 0
     ) {
       const comparison = el("section", undefined, "comparison");
@@ -514,6 +514,7 @@
     }
   }
   function invalidate() {
+    ui.buy.textContent = mode() === "mock" ? "Как получить PDF-полис" : "Застраховать через Сбер ID";
     ui.analyze.textContent =
       mode() === "mock"
         ? "Получить демо-оценку"
@@ -705,7 +706,7 @@
         el,
         button,
         rub,
-        request: (action, data) => request(action, data, "api"),
+        request,
         onIssued: emergency.usePolicy,
       });
     });

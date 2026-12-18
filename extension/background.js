@@ -44,12 +44,12 @@ function mock(action, p) {
         reasoning:
           "Демонстрационный пример для переносной техники. Сравните условия покрытия с тем, что для вас важно.",
       };
-  const weights = { damage: 0.03, liquid: 0.025, voltage: 0.015 };
-  const base_price = Math.round(p.product_price * 0.07);
-  const sber_price = Math.round(
-    p.product_price *
-      p.selected_risks.reduce((s, r) => s + (weights[r] || 0), 0),
-  );
+  // Integer kopecks and basis points match the server's ROUND_HALF_UP.
+  const rates = { damage: 300, liquid: 250, voltage: 150 };
+  const kopecks = Math.round(p.product_price * 100);
+  const premium = (rate) => Math.round((kopecks * rate) / 1_000_000);
+  const base_price = premium(700);
+  const sber_price = premium(p.selected_risks.reduce((sum, risk) => sum + rates[risk], 0));
   if (action === "calculate")
     return { sber_price, base_price, discount_amount: base_price - sber_price };
   // This is a UI fixture, not a model response or an actual coverage decision.
@@ -130,6 +130,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           credentials: "omit",
+          redirect: "error",
           signal,
         });
         if (!response.ok) {

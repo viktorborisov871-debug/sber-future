@@ -36,7 +36,7 @@
     )) {
       try {
         for (const p of products(JSON.parse(script.textContent))) {
-          if (!p.name) continue;
+          if (typeof p.name !== "string" || !p.name.trim()) continue;
           const offers = [].concat(p.offers || []);
           for (const o of offers) {
             if (o.priceCurrency && o.priceCurrency !== "RUB") continue;
@@ -93,14 +93,14 @@
       ];
       if (matches.length === 1) {
         const n = money(matches[0][1]);
-        if (n) prices.add(n);
+        if (n && n <= 10_000_000) prices.add(n);
       }
     }
     return prices.size === 1 ? [...prices][0] : null;
   }
   function extract(doc, loc) {
     const store = storeFor(loc.hostname);
-    if (!store || !/^\/product\//i.test(loc.pathname)) return null;
+    if (!store || !/^\/product\/[^/]+/i.test(loc.pathname)) return null;
     const data = structured(doc);
     const name =
       data?.name ||
@@ -135,7 +135,9 @@
               ".product-buy__price",
             ],
       );
-    if (!name || !price) return null;
+    if (!name || name.trim().length > 500 || !price || price > 10_000_000 ||
+        Number(price.toFixed(2)) !== price)
+      return null;
     const category =
       (typeof data?.category === "string"
         ? data.category.trim()
@@ -149,7 +151,7 @@
       store,
       product_name: String(name).trim(),
       product_price: price,
-      category,
+      category: typeof category === "string" && category.trim().length <= 500 ? category.trim() || null : null,
       store_insurance_price: insurancePrice(doc),
     };
   }

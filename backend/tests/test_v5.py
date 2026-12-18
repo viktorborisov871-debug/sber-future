@@ -10,7 +10,6 @@ import demo_v5 as d
 from app.ai import emergency as sos
 from app.ai.future_lab import v5
 from app.ai.gigachat import GigaChatUnavailable
-from app.ai.validation import InvalidAgentOutput
 
 LAB = "/api/future-lab/analyze"
 SOS = "/api/emergency/help"

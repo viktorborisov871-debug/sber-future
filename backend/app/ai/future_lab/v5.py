@@ -8,7 +8,7 @@ from ..agents import parse_draft
 from ..schemas import Contract, Description, Rubles
 from ..evidence import outside_term
 from .prompts import LAB_PROMPT
-from .schemas import Comparison, Finding, LabContext, LabRequest, Name, Pitfalls, Price, Verdict
+from .schemas import Comparison, Finding, LabContext, Name, Pitfalls, Price, Verdict
 from .workflow import FutureLab, RISKS, State, checked_context, render, validate_finding
 
 SETTINGS = {"temperature": 0.15, "max_tokens": 1000}

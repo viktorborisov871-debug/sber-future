@@ -10,7 +10,9 @@ const apiOrigin = "http://127.0.0.1:8000";
 async function withFastApi(check, { app = "mock_api:app", appDir = __dirname, env = {} } = {}) {
   const server = spawn(process.env.SBER_PYTHON || "python", [
     "-m", "uvicorn", app,
-    "--no-use-colors", "--app-dir", appDir, "--host", "127.0.0.1", "--port", "8000",
+    // Avoid Proactor accept failures when the test reuses port 8000 on Windows.
+    ...(process.platform === "win32" ? ["--loop", "asyncio:SelectorEventLoop"] : []),
+    "--no-use-colors", "--no-access-log", "--app-dir", appDir, "--host", "127.0.0.1", "--port", "8000",
   ], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } });
   let output = "";
   const stopped = new Promise((resolve) => server.once("close", resolve));
@@ -33,6 +35,9 @@ async function withFastApi(check, { app = "mock_api:app", appDir = __dirname, en
       }),
     ]);
     await check();
+  } catch (error) {
+    console.error(output);
+    throw error;
   } finally {
     clearTimeout(timeout);
     server.kill();
@@ -45,6 +50,7 @@ async function run(channel, executablePath) {
     channel: executablePath ? undefined : channel,
     executablePath,
     headless: true,
+    viewport: { width: 1120, height: 1000 },
     ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--enable-unsafe-extension-debugging"],
     permissions: ["clipboard-read", "clipboard-write"],
@@ -175,6 +181,7 @@ async function run(channel, executablePath) {
     await q("[data-level=high]").waitFor();
     assert.equal(await q("#lab details").count(), 4);
     await screenshot("lab");
+    if (out) await q(".panel").screenshot({ path: path.join(out, channel + "-future.png") });
     await q(".edit").click();
     await life.first().click();
     await life.nth(1).click();
@@ -186,6 +193,7 @@ async function run(channel, executablePath) {
     await q("#constructor .primary:enabled").waitFor();
     assert.match(await q(".quote").innerText(), /4\s399/);
     await screenshot("constructor");
+    if (out) await q(".panel").screenshot({ path: path.join(out, channel + "-builder.png") });
     await widget.evaluate((host) =>
       host.shadowRoot.addEventListener(
         "sber-future:checkout",
@@ -193,6 +201,8 @@ async function run(channel, executablePath) {
       ),
     );
     await q("#constructor .primary").click();
+    await q(".checkout-dialog").getByText(/В Mock запросы не отправляются/).waitFor();
+    assert.equal(await q(".checkout-dialog .primary").count(), 0);
     const checkout = JSON.parse(await widget.getAttribute("data-checkout"));
     await q(".checkout-dialog").getByText("Закрыть", { exact: true }).click();
     assert.deepEqual(checkout.selected_risks, ["damage", "liquid"]);
@@ -235,6 +245,10 @@ async function run(channel, executablePath) {
     await q("#lab .primary").click();
     await q("[data-level=low]").waitFor();
     await screenshot("monitor");
+    await page.evaluate(() => history.pushState({}, "", "/catalog/"));
+    await widget.waitFor({ state: "detached" });
+    await page.evaluate(() => history.back());
+    await q(".launch").waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await openProduct(dns);
     await q("#lab textarea").fill("Экран разбит");
@@ -343,7 +357,10 @@ async function run(channel, executablePath) {
           await openProduct(fixture);
           await q("select").selectOption("api");
           await tab("constructor");
-          await q("#constructor .primary:enabled").click();
+          await q("#constructor .primary:enabled").click().catch(async (error) => {
+            console.error(await q(".quote").innerText());
+            throw error;
+          });
           const dialog = q(".checkout-dialog");
           await screenshot("id");
           await dialog.getByRole("button", { name: "Продолжить с демо Сбер ID" }).click();

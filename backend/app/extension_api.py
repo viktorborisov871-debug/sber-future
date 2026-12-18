@@ -57,6 +57,13 @@ class WidgetRequest(LabRequest):
     user_lifestyle: Life | Name | None = None
     selected_risks: RiskList = Field(default_factory=lambda: list(RATES))
 
+    @model_validator(mode="after")
+    def distinct_lifestyle(self):
+        choices = self.user_lifestyle
+        if isinstance(choices, list) and len(choices) != len(set(choices)):
+            raise ValueError("Характеристики должны быть уникальны")
+        return self
+
 
 class Checkout(Contract):
     checkout_id: CheckoutId
@@ -97,10 +104,9 @@ async def analyze(data: WidgetRequest, request: Request, response: Response):
     response.headers["X-Source"] = "gigachat_demo_terms"
     choice = data.user_lifestyle
     if isinstance(choice, list):
-        labels = dict.fromkeys(choice)
         lifestyle = ", ".join(
-            "Стоит стационарно" if chip == "stationary" and "family" in labels else LIFESTYLES[chip]
-            for chip in labels
+            "Стоит стационарно" if chip == "stationary" and "family" in choice else LIFESTYLES[chip]
+            for chip in choice
         )
     else:
         lifestyle = choice or "Не указано"
