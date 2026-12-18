@@ -17,7 +17,7 @@ router = APIRouter(
 def get_products(db: Session = Depends(get_db)):
     return (
         db.query(Product)
-        .filter(Product.is_active == True)
+        .filter(Product.is_active.is_(True))
         .all()
     )
 

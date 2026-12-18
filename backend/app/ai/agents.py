@@ -36,15 +36,18 @@ class OfferAgent:
         )
         draft = parse_draft(raw, OfferDraft)
         validate_offer(draft)
-        return OfferResult(
-            sentences=(
-                f"Страховка стоит {data.policy.premium_rub} ₽.",
-                f"{draft.coverage_sentence[:-1]}, лимит — {data.policy.limit_rub} ₽.",
-                draft.exclusions_sentence,
-            ),
-            policy_version=data.policy.version,
-            premium_rub=data.policy.premium_rub,
-        )
+        try:
+            return OfferResult(
+                sentences=(
+                    f"Страховка стоит {data.policy.premium_rub} ₽.",
+                    f"{draft.coverage_sentence[:-1]}, лимит — {data.policy.limit_rub} ₽.",
+                    draft.exclusions_sentence,
+                ),
+                policy_version=data.policy.version,
+                premium_rub=data.policy.premium_rub,
+            )
+        except ValidationError:
+            raise InvalidAgentOutput("invalid_offer_result") from None
 
 
 class ClaimAgent:

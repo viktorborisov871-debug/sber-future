@@ -4,8 +4,7 @@
   "version": "0.3.0",
   "description": "Future Lab и конструктор страховых рисков на карточках Ozon и DNS. Учебный прототип.",
   "host_permissions": [
-    "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://127.0.0.1:8000/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -18,6 +17,7 @@
       ],
       "js": [
         "parser.js",
+        "checkout.js",
         "content.js"
       ],
       "run_at": "document_idle"
@@ -26,7 +26,13 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "widget.css"
+        "widget.css",
+        "assets/builder.webp",
+        "assets/issued.webp",
+        "assets/lab.webp",
+        "assets/logo.png",
+        "assets/payment.webp",
+        "assets/saving.webp"
       ],
       "matches": [
         "https://*.ozon.ru/*",

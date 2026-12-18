@@ -2,15 +2,18 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const out = process.env.SBER_SCREENSHOTS;
 const apiOrigin = "http://127.0.0.1:8000";
 
-async function withFastApi(check) {
+async function withFastApi(check, { app = "mock_api:app", appDir = __dirname, env = {} } = {}) {
   const server = spawn(process.env.SBER_PYTHON || "python", [
-    "-m", "uvicorn", "mock_api:app",
-    "--app-dir", __dirname, "--host", "127.0.0.1", "--port", "8000",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+    "-m", "uvicorn", app,
+    // Avoid Proactor accept failures when the test reuses port 8000 on Windows.
+    ...(process.platform === "win32" ? ["--loop", "asyncio:SelectorEventLoop"] : []),
+    "--no-use-colors", "--no-access-log", "--app-dir", appDir, "--host", "127.0.0.1", "--port", "8000",
+  ], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } });
   let output = "";
   const stopped = new Promise((resolve) => server.once("close", resolve));
   const ready = new Promise((resolve, reject) => {
@@ -32,6 +35,9 @@ async function withFastApi(check) {
       }),
     ]);
     await check();
+  } catch (error) {
+    console.error(output);
+    throw error;
   } finally {
     clearTimeout(timeout);
     server.kill();
@@ -44,6 +50,7 @@ async function run(channel, executablePath) {
     channel: executablePath ? undefined : channel,
     executablePath,
     headless: true,
+    viewport: { width: 1120, height: 1000 },
     ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--enable-unsafe-extension-debugging"],
     permissions: ["clipboard-read", "clipboard-write"],
@@ -135,12 +142,24 @@ async function run(channel, executablePath) {
           selected_risks: ["damage", "liquid", "voltage"],
         });
         await widget.getByText("Ответ FastAPI Mock · " + store.toUpperCase()).waitFor();
-        const noComparison = widget.getByText("Сравнение недоступно");
-        if (insurance === null) await noComparison.waitFor();
-        else assert.equal(await noComparison.count(), 0);
+        if (insurance === null) {
+          assert.equal(await q(".comparison").count(), 0);
+        } else {
+          const prices = (await response.json()).comparison;
+          const maximum = Math.max(prices.sber_price, prices.store_price);
+          const fractions = await q(".barfill").evaluateAll(bars =>
+            bars.map(bar => bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width)
+          );
+          assert.equal(fractions.length, 2);
+          assert.ok(Math.abs(fractions[0] - prices.sber_price / maximum) < 0.001);
+          assert.ok(Math.abs(fractions[1] - prices.store_price / maximum) < 0.001);
+          await q(".comparison").scrollIntoViewIfNeeded();
+          await screenshot("comparison");
+        }
         console.log(channel, store, "POST /api/future-lab/analyze ->", response.status());
       }
     });
+    await q(".edit").click();
     await analyze.click();
     await q(".status")
       .filter({ hasText: "Локальный API недоступен" })
@@ -162,6 +181,8 @@ async function run(channel, executablePath) {
     await q("[data-level=high]").waitFor();
     assert.equal(await q("#lab details").count(), 4);
     await screenshot("lab");
+    if (out) await q(".panel").screenshot({ path: path.join(out, channel + "-future.png") });
+    await q(".edit").click();
     await life.first().click();
     await life.nth(1).click();
     assert.equal(await q(".score").count(), 0);
@@ -172,6 +193,7 @@ async function run(channel, executablePath) {
     await q("#constructor .primary:enabled").waitFor();
     assert.match(await q(".quote").innerText(), /4\s399/);
     await screenshot("constructor");
+    if (out) await q(".panel").screenshot({ path: path.join(out, channel + "-builder.png") });
     await widget.evaluate((host) =>
       host.shadowRoot.addEventListener(
         "sber-future:checkout",
@@ -179,7 +201,10 @@ async function run(channel, executablePath) {
       ),
     );
     await q("#constructor .primary").click();
+    await q(".checkout-dialog").getByText(/В Mock запросы не отправляются/).waitFor();
+    assert.equal(await q(".checkout-dialog .primary").count(), 0);
     const checkout = JSON.parse(await widget.getAttribute("data-checkout"));
+    await q(".checkout-dialog").getByText("Закрыть", { exact: true }).click();
     assert.deepEqual(checkout.selected_risks, ["damage", "liquid"]);
     assert.equal(checkout.policy_price, 4399);
     for (const risk of await q(".risks input").all()) await risk.uncheck();
@@ -191,6 +216,7 @@ async function run(channel, executablePath) {
     await q("#emergency ol").waitFor();
     assert.equal(await q("#emergency li").count(), 3);
     assert.equal(await q("#emergency [type=checkbox]").count(), 3);
+    await q(".draft summary").click();
     await screenshot("draft");
     await q("#emergency textarea").last().fill("Проверенный текст");
     await q("#emergency .primary").last().click();
@@ -203,7 +229,7 @@ async function run(channel, executablePath) {
     await q("#tab-emergency").press("ArrowLeft");
     assert.ok(await q("#constructor").isVisible());
     await page
-      .locator("h1")
+      .locator("body > h1")
       .evaluate((e) => (e.textContent = "Монитор 24 дюйма"));
     await page
       .locator("[itemprop=price]")
@@ -219,12 +245,18 @@ async function run(channel, executablePath) {
     await q("#lab .primary").click();
     await q("[data-level=low]").waitFor();
     await screenshot("monitor");
+    await page.evaluate(() => history.pushState({}, "", "/catalog/"));
+    await widget.waitFor({ state: "detached" });
+    await page.evaluate(() => history.back());
+    await q(".launch").waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await openProduct(dns);
     await q("#lab textarea").fill("Экран разбит");
     await q("#lab .primary").click();
-    await widget.getByText("Сравнение недоступно").waitFor();
+    await q(".verdict").waitFor();
+    assert.equal(await q(".comparison").count(), 0);
     await screenshot("dns");
+    await q(".edit").click();
     await life.first().click();
     await life.nth(1).click();
     const server = require("node:http").createServer();
@@ -316,6 +348,73 @@ async function run(channel, executablePath) {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+    const tempDb = fs.mkdtempSync(path.join(os.tmpdir(), "sber-future-e2e-"));
+    try {
+      await withFastApi(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        for (const [fixture, instant] of [[ozon, false], [dns, true]]) {
+          await openProduct(fixture);
+          await q("select").selectOption("api");
+          await tab("constructor");
+          await q("#constructor .primary:enabled").click().catch(async (error) => {
+            console.error(await q(".quote").innerText());
+            throw error;
+          });
+          const dialog = q(".checkout-dialog");
+          await screenshot("id");
+          await dialog.getByRole("button", { name: "Продолжить с демо Сбер ID" }).click();
+          const pay = dialog.getByRole("button", { name: /Подтвердить демо SberPay/ });
+          await screenshot("pay");
+          if (instant) {
+            await dialog.getByRole("checkbox").check();
+            assert.ok(await pay.isDisabled());
+            await dialog.getByRole("button", { name: "Начать демоосмотр" }).click();
+            await page.waitForTimeout(1000);await screenshot("inspection");
+            await dialog.getByText("Демоосмотр завершён.", { exact: false }).waitFor({ timeout: 20_000 });
+          }
+          const [issued] = await Promise.all([
+            context.waitForEvent("response", {
+              predicate: (response) => response.url() === apiOrigin + "/api/policy/issue",
+              timeout: 7000,
+            }),
+            pay.click(),
+          ]);
+          assert.equal(issued.status(), 200);
+          assert.equal(issued.request().postDataJSON().instant_activation, instant);
+          const [download] = await Promise.all([
+            page.waitForEvent("download"),
+            dialog.getByRole("link", { name: "Скачать PDF-полис" }).click(),
+          ]);
+          await screenshot(instant?"instant":"standard");
+          if(out)await download.saveAs(path.join(out,channel+"-"+fixture.store+".pdf"));
+          assert.match(download.suggestedFilename(), /^SBER-DEMO-.*\.pdf$/);
+          assert.equal(fs.readFileSync(await download.path()).subarray(0, 5).toString(), "%PDF-");
+          const policyNumber = await issued.headerValue("x-policy-number");
+          await dialog.getByRole("button", { name: "Закрыть" }).click();
+          await tab("emergency");
+          assert.equal(await q("#emergency input").inputValue(), policyNumber);
+          console.log(channel, fixture.store, instant ? "instant PDF PASS" : "standard PDF PASS");
+        }
+        const stats = await fetch(apiOrigin + "/api/dashboard/stats").then((response) => response.json());
+        assert.ok(stats.events.some((item) => item.store === "ozon" && item.signal === "standard"));
+        assert.ok(stats.events.some((item) => item.store === "dns" && item.signal === "instant"));
+        if (process.env.SBER_DASHBOARD_URL) {
+          await page.goto(process.env.SBER_DASHBOARD_URL);
+          await page.getByRole("heading", { name: "Статистика защиты техники" }).waitFor();
+          const dnsRow = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "DNS" }) });
+          await dnsRow.waitFor();
+          assert.deepEqual(await dnsRow.getByRole("cell").allTextContents(), ["0", "1", "1"]);
+          await screenshot("dashboard");console.log(channel, "dashboard PASS");
+        }
+      }, {
+        app: "app.main:app",
+        appDir: path.resolve(__dirname, "../../backend"),
+        env: { SBER_POLICY_DB: path.join(tempDb, "policies.sqlite3"), GIGACHAT_CREDENTIALS: "",
+          DATABASE_URL: "sqlite:///" + path.join(tempDb, "insurance.db") },
+      });
+    } finally {
+      fs.rmSync(tempDb, { recursive: true, force: true });
     }
     assert.deepEqual(errors, []);
     console.log(channel, "PASS");

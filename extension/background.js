@@ -1,11 +1,12 @@
-// Temporary bridge; Viktor can replace its transport without touching the widget.
 "use strict";
 const API = "http://127.0.0.1:8000";
-const API_TIMEOUT_MS = 25_000;
+const API_TIMEOUT_MS = 60_000;
 const paths = {
   emergency: "/api/emergency/help",
   analyze: "/api/future-lab/analyze",
   calculate: "/api/policy/calculate",
+  inspect: "/api/policy/inspection",
+  issue: "/api/policy/issue",
 };
 function mock(action, p) {
   if (action === "emergency")
@@ -43,12 +44,12 @@ function mock(action, p) {
         reasoning:
           "Демонстрационный пример для переносной техники. Сравните условия покрытия с тем, что для вас важно.",
       };
-  const weights = { damage: 0.03, liquid: 0.025, voltage: 0.015 };
-  const base_price = Math.round(p.product_price * 0.07);
-  const sber_price = Math.round(
-    p.product_price *
-      p.selected_risks.reduce((s, r) => s + (weights[r] || 0), 0),
-  );
+  // Integer kopecks and basis points match the server's ROUND_HALF_UP.
+  const rates = { damage: 300, liquid: 250, voltage: 150 };
+  const kopecks = Math.round(p.product_price * 100);
+  const premium = (rate) => Math.round((kopecks * rate) / 1_000_000);
+  const base_price = premium(700);
+  const sber_price = premium(p.selected_risks.reduce((sum, risk) => sum + rates[risk], 0));
   if (action === "calculate")
     return { sber_price, base_price, discount_amount: base_price - sber_price };
   // This is a UI fixture, not a model response or an actual coverage decision.
@@ -90,6 +91,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   )
     return false;
   const { action, payload, mode } = message;
+  const checkoutAction = action === "inspect" || action === "issue";
   const emergencyValid = [
     "product_name",
     "policy_number",
@@ -98,7 +100,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (
     !Object.hasOwn(paths, action) ||
     !payload ||
-    (action === "emergency"
+    (checkoutAction
+      ? mode !== "api" || typeof payload.checkout_id !== "string"
+      : action === "emergency"
       ? !emergencyValid
       : !Number.isFinite(payload.product_price) ||
         payload.product_price <= 0 ||
@@ -126,16 +130,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           credentials: "omit",
+          redirect: "error",
           signal,
         });
-        if (!response.ok)
-          throw new Error("Локальный API вернул HTTP " + response.status + ".");
-        const data = await response.json();
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          const detail = typeof error?.detail === "string" ? " " + error.detail : "";
+          throw new Error("Локальный API вернул HTTP " + response.status + "." + detail);
+        }
+        let data;
+        if (action === "issue") {
+          if (!response.headers.get("content-type")?.startsWith("application/pdf"))
+            throw new Error("Сервер не вернул PDF-полис.");
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          let binary = "";
+          for (let start = 0; start < bytes.length; start += 8192)
+            binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+          data = {
+            pdf: btoa(binary),
+            policy_number: response.headers.get("x-policy-number"),
+            starts: response.headers.get("x-policy-starts"),
+          };
+        } else {
+          data = await response.json();
+          const source = response.headers.get("x-source");
+          if (source && data && typeof data === "object") data.source = source;
+        }
         sendResponse({ ok: true, data, source: "api" });
       } catch (error) {
         if (signal.aborted)
           throw new Error(
-            "Локальный API не ответил за 25 секунд. Повторите запрос.",
+            "Локальный API не ответил за 60 секунд. Повторите запрос.",
           );
         if (error instanceof TypeError && !response) {
           throw new Error(
