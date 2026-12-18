@@ -1,0 +1,333 @@
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const out = process.env.SBER_SCREENSHOTS;
+const apiOrigin = "http://127.0.0.1:8000";
+
+async function withFastApi(check) {
+  const server = spawn(process.env.SBER_PYTHON || "python", [
+    "-m", "uvicorn", "mock_api:app",
+    "--app-dir", __dirname, "--host", "127.0.0.1", "--port", "8000",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  let output = "";
+  const stopped = new Promise((resolve) => server.once("close", resolve));
+  const ready = new Promise((resolve, reject) => {
+    server.stderr.on("data", (chunk) => {
+      output += chunk;
+      if (output.includes("Uvicorn running on " + apiOrigin)) resolve();
+    });
+    server.once("error", reject);
+    server.once("close", (code) =>
+      reject(new Error("FastAPI завершился с кодом " + code + ": " + output)),
+    );
+  });
+  let timeout;
+  try {
+    await Promise.race([
+      ready,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("FastAPI не запустился: " + output)), 10_000);
+      }),
+    ]);
+    await check();
+  } finally {
+    clearTimeout(timeout);
+    server.kill();
+    await stopped;
+  }
+}
+
+async function run(channel, executablePath) {
+  const context = await chromium.launchPersistentContext("", {
+    channel: executablePath ? undefined : channel,
+    executablePath,
+    headless: true,
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: ["--enable-unsafe-extension-debugging"],
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const cdp = await context.browser().newBrowserCDPSession();
+    await cdp.send("Extensions.loadUnpacked", {
+      path: path.resolve(__dirname, ".."),
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    const screenshot = async (name) => {
+      if (out) {
+        fs.mkdirSync(out, { recursive: true });
+        await page.screenshot({
+          path: path.join(out, channel + "-" + name + ".png"),
+        });
+      }
+    };
+    const widget = page.locator("#sber-future-extension-root");
+    const q = (selector) => widget.locator(selector);
+    const tab = (name) => q("#tab-" + name).click();
+    const product = async (host, name, price, insurance) => {
+      await page.route("https://" + host + "/**", (route) =>
+        route.fulfill({
+          contentType: "text/html; charset=utf-8",
+          body:
+            '<!DOCTYPE html><meta charset="utf-8"><style>body{font:18px Arial;background:#fafafa;margin:6%}h1{max-width:45%}</style><small>Тестовая карточка · ' +
+            host +
+            "</small><h1>" +
+            name +
+            '</h1><p itemprop="price">' +
+            price +
+            " ₽</p>" +
+            (insurance
+              ? '<div class="insurance">Страховка ' + insurance + " ₽</div>"
+              : ""),
+        }),
+      );
+      await page.goto("https://" + host + "/product/fixture/");
+      await q(".launch").click();
+      await q("#lab").waitFor();
+    };
+    const ozon = {
+      host: "www.ozon.ru",
+      store: "ozon",
+      name: "Ноутбук ASUS Vivobook 15 Intel Core i5 16 ГБ 512 ГБ",
+      price: 79990,
+      insurance: 6200,
+    };
+    const dns = {
+      host: "www.dns-shop.ru",
+      store: "dns",
+      name: "Смартфон Samsung",
+      price: 39990,
+      insurance: null,
+    };
+    const priceLabel = (price) => price?.toLocaleString("ru-RU");
+    const openProduct = ({ host, name, price, insurance }) =>
+      product(host, name, priceLabel(price), priceLabel(insurance));
+    const analyze = q("#lab .primary");
+    const situation = "Уронил технику";
+    await withFastApi(async () => {
+      for (const fixture of [ozon, dns]) {
+        const { store, name, price, insurance } = fixture;
+        await openProduct(fixture);
+        await q("select").selectOption("api");
+        await q("#lab textarea").fill(situation);
+        const [response] = await Promise.all([
+          context.waitForEvent("response", {
+            predicate: (item) => item.url() === apiOrigin + "/api/future-lab/analyze"
+              && item.request().method() === "POST"
+              && Boolean(item.request().serviceWorker()),
+            timeout: 5000,
+          }),
+          analyze.click(),
+        ]);
+        assert.equal(response.status(), 200);
+        assert.equal(await response.headerValue("access-control-allow-origin"), null);
+        assert.deepEqual(response.request().postDataJSON(), {
+          store,
+          product_name: name,
+          product_price: price,
+          category: null,
+          store_insurance_price: insurance,
+          user_situation: situation,
+          selected_risks: ["damage", "liquid", "voltage"],
+        });
+        await widget.getByText("Ответ FastAPI Mock · " + store.toUpperCase()).waitFor();
+        const noComparison = widget.getByText("Сравнение недоступно");
+        if (insurance === null) await noComparison.waitFor();
+        else assert.equal(await noComparison.count(), 0);
+        console.log(channel, store, "POST /api/future-lab/analyze ->", response.status());
+      }
+    });
+    await analyze.click();
+    await q(".status")
+      .filter({ hasText: "Локальный API недоступен" })
+      .waitFor();
+    assert.equal(await q(".verdict").count(), 0);
+    await q("select").selectOption("mock");
+    await analyze.click();
+    await widget.getByText("Демо: требуется проверка").waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await openProduct(ozon);
+    const life = q(".lifestyle button");
+    await life.first().click();
+    await life.nth(1).click();
+    await life.last().click();
+    assert.equal(await q("[aria-pressed=true]").count(), 2);
+    await q("#lab textarea").fill("Пролил чай на клавиатуру");
+    await q("#lab .primary").click();
+    await q("[data-level=high]").waitFor();
+    assert.equal(await q("#lab details").count(), 4);
+    await screenshot("lab");
+    await life.first().click();
+    await life.nth(1).click();
+    assert.equal(await q(".score").count(), 0);
+    assert.equal(await q("[aria-pressed=true]").count(), 0);
+    await tab("constructor");
+    await q(".risks input").last().uncheck();
+    await q(".primary:enabled").last().waitFor({ state: "attached" });
+    await q("#constructor .primary:enabled").waitFor();
+    assert.match(await q(".quote").innerText(), /4\s399/);
+    await screenshot("constructor");
+    await widget.evaluate((host) =>
+      host.shadowRoot.addEventListener(
+        "sber-future:checkout",
+        (e) => (host.dataset.checkout = JSON.stringify(e.detail)),
+      ),
+    );
+    await q("#constructor .primary").click();
+    const checkout = JSON.parse(await widget.getAttribute("data-checkout"));
+    assert.deepEqual(checkout.selected_risks, ["damage", "liquid"]);
+    assert.equal(checkout.policy_price, 4399);
+    for (const risk of await q(".risks input").all()) await risk.uncheck();
+    assert.ok(await q("#constructor .primary").isDisabled());
+    await tab("emergency");
+    await q("#emergency input").first().fill("TEST-123");
+    await q("#emergency textarea").first().fill("Пролил чай на ноутбук");
+    await q("#emergency .primary").first().click();
+    await q("#emergency ol").waitFor();
+    assert.equal(await q("#emergency li").count(), 3);
+    assert.equal(await q("#emergency [type=checkbox]").count(), 3);
+    await screenshot("draft");
+    await q("#emergency textarea").last().fill("Проверенный текст");
+    await q("#emergency .primary").last().click();
+    await widget.getByText("Заявление скопировано").waitFor();
+    assert.equal(
+      await page.evaluate(() => navigator.clipboard.readText()),
+      "Проверенный текст",
+    );
+    await screenshot("emergency");
+    await q("#tab-emergency").press("ArrowLeft");
+    assert.ok(await q("#constructor").isVisible());
+    await page
+      .locator("h1")
+      .evaluate((e) => (e.textContent = "Монитор 24 дюйма"));
+    await page
+      .locator("[itemprop=price]")
+      .evaluate((e) => (e.textContent = "7 000 ₽"));
+    await q("h2")
+      .getByText("Монитор", { exact: false })
+      .or(widget.getByText("Монитор 24 дюйма", { exact: true }))
+      .first()
+      .waitFor();
+    assert.equal(await q("#emergency input").first().inputValue(), "");
+    await life.last().click();
+    await q("#lab textarea").fill("Перепад напряжения");
+    await q("#lab .primary").click();
+    await q("[data-level=low]").waitFor();
+    await screenshot("monitor");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openProduct(dns);
+    await q("#lab textarea").fill("Экран разбит");
+    await q("#lab .primary").click();
+    await widget.getByText("Сравнение недоступно").waitFor();
+    await screenshot("dns");
+    await life.first().click();
+    await life.nth(1).click();
+    const server = require("node:http").createServer();
+    const calls = [];
+    let state = "invalid";
+    server.on("request", async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body);
+      calls.push({ path: req.url, payload });
+      res.setHeader("content-type", "application/json");
+      if (req.url.endsWith("/calculate"))
+        return res.end(JSON.stringify({ sber_price: 700, base_price: 950 }));
+      if (state === "invalid") return res.end("{");
+      if (state === "missing") return res.end("{}");
+      if (state === "error") {
+        res.writeHead(503);
+        return res.end("{}");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      res.end(
+        JSON.stringify(
+          req.url.endsWith("/help")
+            ? {
+                calm_header: "Помощь",
+                immediate_actions: [
+                  "Отойдите на безопасное расстояние.",
+                  "Включите устройство.",
+                  "Дождитесь помощи в безопасном месте.",
+                ],
+                evidence_checklist: ["Чек"],
+                ready_claim_text: "Тестовый черновик",
+              }
+            : {
+                verdict: "partial",
+                verdict_title: "Тест",
+                human_explanation: "Ответ HTTP",
+                rule_reference: "Тестовый пункт",
+                need_score: {
+                  need_level: "medium",
+                  recommendation_title: "Средний уровень",
+                  reasoning: "Макет",
+                },
+              },
+        ),
+      );
+    });
+    await new Promise((resolve, reject) =>
+      server.once("error", reject).listen(8000, "127.0.0.1", resolve),
+    );
+    try {
+      await q("select").selectOption("api");
+      await analyze.click();
+      await widget.getByText("не в формате JSON", { exact: false }).waitFor();
+      assert.equal(await q(".score").count(), 0);
+      state = "missing";
+      await analyze.click();
+      await widget
+        .getByText("Некорректный формат ответа", { exact: false })
+        .waitFor();
+      state = "ok";
+      await analyze.click();
+      await q("#lab .spinner").waitFor();
+      await q("#lab textarea").fill("Другая ситуация");
+      await page.waitForTimeout(600);
+      assert.equal(await q(".score").count(), 0);
+      await analyze.click();
+      await q("[data-level=medium]").waitFor();
+      const lab = calls.find((c) => c.path.endsWith("/analyze")).payload;
+      assert.deepEqual(lab.user_lifestyle, ["daily", "family"]);
+      assert.equal(lab.store_insurance_price, null);
+      assert.deepEqual(lab.selected_risks, ["damage", "liquid", "voltage"]);
+      await tab("emergency");
+      await q("#emergency input").first().fill("TEST");
+      await q("#emergency textarea").first().fill("Тестовое событие");
+      state = "error";
+      await q("#emergency .primary").click();
+      await widget.getByText("Повторить запрос").waitFor();
+      state = "ok";
+      await q("#emergency .primary").click();
+      await q("#emergency .spinner").waitFor();
+      await q("#emergency ol").waitFor();
+      assert.equal(
+        await widget.getByText("Включите устройство.", { exact: true }).count(),
+        0,
+      );
+      assert.equal(calls.at(-1).path, "/api/emergency/help");
+      assert.equal(calls.at(-1).payload.policy_number, "TEST");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+    assert.deepEqual(errors, []);
+    console.log(channel, "PASS");
+  } finally {
+    await context.close();
+  }
+}
+(async () => {
+  const executablePath = process.env.SBER_BROWSER_EXECUTABLE;
+  if (executablePath) await run("chromium", executablePath);
+  else for (const channel of ["chrome", "msedge"]) await run(channel);
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
