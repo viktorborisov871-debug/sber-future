@@ -2,15 +2,16 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const out = process.env.SBER_SCREENSHOTS;
 const apiOrigin = "http://127.0.0.1:8000";
 
-async function withFastApi(check) {
+async function withFastApi(check, { app = "mock_api:app", appDir = __dirname, env = {} } = {}) {
   const server = spawn(process.env.SBER_PYTHON || "python", [
-    "-m", "uvicorn", "mock_api:app",
-    "--app-dir", __dirname, "--host", "127.0.0.1", "--port", "8000",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+    "-m", "uvicorn", app,
+    "--app-dir", appDir, "--host", "127.0.0.1", "--port", "8000",
+  ], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } });
   let output = "";
   const stopped = new Promise((resolve) => server.once("close", resolve));
   const ready = new Promise((resolve, reject) => {
@@ -180,6 +181,7 @@ async function run(channel, executablePath) {
     );
     await q("#constructor .primary").click();
     const checkout = JSON.parse(await widget.getAttribute("data-checkout"));
+    await q(".checkout-dialog").getByText("Закрыть", { exact: true }).click();
     assert.deepEqual(checkout.selected_risks, ["damage", "liquid"]);
     assert.equal(checkout.policy_price, 4399);
     for (const risk of await q(".risks input").all()) await risk.uncheck();
@@ -316,6 +318,65 @@ async function run(channel, executablePath) {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+    const tempDb = fs.mkdtempSync(path.join(os.tmpdir(), "sber-future-e2e-"));
+    try {
+      await withFastApi(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        for (const [fixture, instant] of [[ozon, false], [dns, true]]) {
+          await openProduct(fixture);
+          await q("select").selectOption("api");
+          await tab("constructor");
+          await q("#constructor .primary:enabled").click();
+          const dialog = q(".checkout-dialog");
+          await dialog.getByRole("button", { name: "Продолжить с демо Сбер ID" }).click();
+          const pay = dialog.getByRole("button", { name: /Подтвердить демо SberPay/ });
+          if (instant) {
+            await dialog.getByRole("checkbox").check();
+            assert.ok(await pay.isDisabled());
+            await dialog.getByRole("button", { name: "Начать демоосмотр" }).click();
+            await dialog.getByText("Демоосмотр завершён.", { exact: false }).waitFor({ timeout: 20_000 });
+          }
+          const [issued] = await Promise.all([
+            context.waitForEvent("response", {
+              predicate: (response) => response.url() === apiOrigin + "/api/policy/issue",
+              timeout: 7000,
+            }),
+            pay.click(),
+          ]);
+          assert.equal(issued.status(), 200);
+          assert.equal(issued.request().postDataJSON().instant_activation, instant);
+          const [download] = await Promise.all([
+            page.waitForEvent("download"),
+            dialog.getByRole("link", { name: "Скачать PDF-полис" }).click(),
+          ]);
+          assert.match(download.suggestedFilename(), /^SBER-DEMO-.*\.pdf$/);
+          assert.equal(fs.readFileSync(await download.path()).subarray(0, 5).toString(), "%PDF-");
+          const policyNumber = await issued.headerValue("x-policy-number");
+          await dialog.getByRole("button", { name: "Закрыть" }).click();
+          await tab("emergency");
+          assert.equal(await q("#emergency input").inputValue(), policyNumber);
+          console.log(channel, fixture.store, instant ? "instant PDF PASS" : "standard PDF PASS");
+        }
+        const stats = await fetch(apiOrigin + "/api/dashboard/stats").then((response) => response.json());
+        assert.ok(stats.events.some((item) => item.store === "ozon" && item.signal === "standard"));
+        assert.ok(stats.events.some((item) => item.store === "dns" && item.signal === "instant"));
+        if (process.env.SBER_DASHBOARD_URL) {
+          await page.goto(process.env.SBER_DASHBOARD_URL);
+          await page.getByRole("heading", { name: "Статистика защиты техники" }).waitFor();
+          const dnsRow = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "DNS" }) });
+          await dnsRow.waitFor();
+          assert.deepEqual(await dnsRow.getByRole("cell").allTextContents(), ["0", "1", "1"]);
+          console.log(channel, "dashboard PASS");
+        }
+      }, {
+        app: "app.main:app",
+        appDir: path.resolve(__dirname, "../../backend"),
+        env: { SBER_POLICY_DB: path.join(tempDb, "policies.sqlite3"), GIGACHAT_CREDENTIALS: "",
+          DATABASE_URL: "sqlite:///" + path.join(tempDb, "insurance.db") },
+      });
+    } finally {
+      fs.rmSync(tempDb, { recursive: true, force: true });
     }
     assert.deepEqual(errors, []);
     console.log(channel, "PASS");

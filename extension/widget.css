@@ -365,3 +365,31 @@ summary {
 #emergency .status {
   scroll-margin-top: -10px;
 }
+
+.checkout-dialog {
+  width: min(420px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #d7e6df;
+  border-radius: 18px;
+  color: #173128;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.checkout-dialog::backdrop { background: rgb(17 38 31 / 45%); }
+.checkout-header { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
+.checkout-header h2 { margin: 0; }
+.checkout-dialog .secondary {
+  color: #146546;
+  background: #edf7f2;
+  border: 1px solid #d6e8de;
+  border-radius: 9px;
+  padding: 8px 12px;
+}
+.checkout-option { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0; }
+.checkout-dialog progress { width: 100%; margin-top: 10px; accent-color: #08794f; }
+.checkout-dialog [hidden] { display: none !important; }
+.checkout-status { margin-bottom: 0; }
+.checkout-download { display: inline-block; text-decoration: none; }

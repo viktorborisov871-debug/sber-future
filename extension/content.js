@@ -17,7 +17,8 @@
     timer,
     version = 0,
     quoteVersion = 0,
-    busy = false;
+    busy = false,
+    closeCheckout;
   const risks = [
     ["damage", "Случайное повреждение"],
     ["liquid", "Попадание жидкости"],
@@ -41,13 +42,13 @@
   function mode() {
     return ui.mode.value;
   }
-  function request(action, payload) {
+  function request(action, payload, selectedMode = mode()) {
     return chrome.runtime
       .sendMessage({
         type: "SBER_FUTURE_REQUEST",
         action,
         payload,
-        mode: mode(),
+        mode: selectedMode,
       })
       .then((r) => {
         if (!r?.ok) throw new Error(r?.error || "Нет ответа от расширения");
@@ -84,7 +85,7 @@
     for (const [id, title] of [
       ["daily", "Ношу с собой каждый день"],
       ["family", "Дома есть дети / животные"],
-      ["stationary", "Стоит стационарно на столе"],
+      ["stationary", "Стоит стационарно, без детей и животных"],
     ]) {
       const chip = button(title, "chip", () => {
         if (ui.life.has(id)) ui.life.delete(id);
@@ -173,11 +174,17 @@
           [
             "Отойдите на безопасное расстояние.",
             "Уведите людей из опасной зоны.",
+            "Оставайтесь в безопасном месте, не преследуйте подозреваемых.",
           ],
-          ["Не трогайте повреждённое устройство.", "Не включайте устройство."],
+          [
+            "Не трогайте повреждённое устройство.",
+            "Не включайте устройство.",
+            "Заблокируйте доступ к учётным записям с другого устройства.",
+          ],
           [
             "При угрозе жизни позвоните 112 из безопасного места.",
             "Дождитесь помощи в безопасном месте.",
+            "При подозрении на кражу обратитесь в полицию.",
           ],
         ];
         let safe = true;
@@ -264,17 +271,13 @@
       notice,
       result,
     );
-    shadow.addEventListener("sber-future:policy", (e) => {
-      if (
-        e.detail?.product_name === product.product_name &&
-        text(e.detail.policy_number) &&
-        !policy.value
-      ) {
-        policy.value = e.detail.policy_number;
+    function usePolicy(number) {
+      if (!policy.value) {
+        policy.value = number;
         reset();
       }
-    });
-    return { panel, reset };
+    }
+    return { panel, reset, usePolicy };
   }
   function row(parent, label, value) {
     const d = el("div", undefined, "detail");
@@ -382,7 +385,9 @@
       status(
         mode() === "mock" || data.demo || data.source === "demo_cache"
           ? "Демонстрационные данные, не ответ GigaChat."
-          : "Ответ сервера получен.",
+          : data.source === "gigachat_demo_terms"
+            ? "Ответ GigaChat по учебным условиям."
+            : "Ответ сервера получен.",
       );
     } catch (e) {
       if (v === version && ui) {
@@ -471,7 +476,7 @@
       .setAttribute("aria-label", "Закрыть помощника");
     panel.append(header);
     panel.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !shadow.querySelector("dialog[open]")) {
         panel.hidden = true;
         launch.setAttribute("aria-expanded", "false");
         launch.focus();
@@ -584,21 +589,19 @@
         refresh();
         return;
       }
-      // Integration hook for Viktor's checkout module; no credentials or real payment.
-      shadow.dispatchEvent(
-        new CustomEvent("sber-future:checkout", {
-          bubbles: true,
-          detail: {
-            ...payload(),
-            ...(ui.life.size ? { user_lifestyle: [...ui.life] } : {}),
-            policy_price: ui.policyPrice,
-            mode: mode(),
-          },
-        }),
-      );
-      status(
-        "Демо: модуль оформления подключается Виктором. Оплата не выполнена.",
-      );
+      const data = {
+        ...payload(),
+        ...(ui.life.size ? { user_lifestyle: [...ui.life] } : {}),
+        policy_price: ui.policyPrice,
+        mode: mode(),
+      };
+      shadow.dispatchEvent(new CustomEvent("sber-future:checkout", { detail: data }));
+      closeCheckout?.();
+      closeCheckout = globalThis.SberFutureCheckout.openCheckout({
+        shadow, data, el, button, rub,
+        request: (action, data) => request(action, data, "api"),
+        onIssued: emergency.usePolicy,
+      });
     });
     buy.disabled = true;
     constructor.append(
@@ -656,6 +659,8 @@
     const next = p ? JSON.stringify([location.pathname, p]) : "";
     if (next === signature && (!p || host?.isConnected)) return;
     signature = next;
+    closeCheckout?.();
+    closeCheckout = undefined;
     version++;
     quoteVersion++;
     busy = false;
