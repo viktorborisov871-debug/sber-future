@@ -99,3 +99,40 @@ def test_strict_contract_and_timeout(client):
     d.app.state.model.complete.side_effect = GigaChatUnavailable("request_timeout")
     assert client.post(SOS, json=d.EMERGENCY).status_code == 503
     assert client.post(LAB, json=d.EXAMPLES[1]).status_code == 503
+
+
+def test_offline_demo_has_no_stale_date_or_automatic_replay(client):
+    d.app.state.model = None
+    for path, body in [(SOS, d.EMERGENCY), *((LAB, sample) for sample in d.EXAMPLES)]:
+        assert client.post(path, json=body).status_code == 503
+        response = client.post(path + "?cached_demo=true", json=body)
+        assert response.status_code == 200 and response.headers["X-Source"] == "demo_cache"
+        assert "Учебная запись" in response.text
+        if path == SOS:
+            draft = response.json()["ready_claim_text"]
+            assert "16.12.2026" not in draft and "[дата и время]" in draft
+            assert body["policy_number"] in draft and body["incident_description"] in draft
+    for field in ("policy_number", "incident_description", "product_name"):
+        changed = {**d.EMERGENCY, field: "Иное"}
+        assert client.post(SOS + "?cached_demo=true", json=changed).status_code == 404
+
+
+def test_cache_requires_exact_prompt_and_terms(client, monkeypatch):
+    data = d.fixture(v5.AnalyzeRequest(**d.EXAMPLES[0]))
+    response = d.Response()
+    changed = data.program.model_copy(update={"version": "checkout-demo-v5"})
+    with pytest.raises(d.HTTPException) as exc:
+        d.replay(data.model_copy(update={"program": changed}), response)
+    assert exc.value.status_code == 404
+    monkeypatch.setattr(v5, "PROMPT", v5.PROMPT + " vNext")
+    assert client.post(LAB + "?cached_demo=true", json=d.EXAMPLES[0]).status_code == 404
+
+
+def test_cached_draft_must_match_reviewed_policy(client, monkeypatch):
+    original = d.Path.read_text
+
+    def tampered(path, **kwargs):
+        return original(path, **kwargs).replace(d.EMERGENCY["policy_number"], "OTHER")
+
+    monkeypatch.setattr(d.Path, "read_text", tampered)
+    assert client.post(SOS + "?cached_demo=true", json=d.EMERGENCY).status_code == 409
