@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app import extension_store, main
 from app.ai.gigachat import GigaChatConfig
 from app.extension_api import DEMO_PROGRAM
-from app.policy_store import database
+from app.extension_store import database
 
 
 @pytest.fixture
@@ -21,7 +21,7 @@ def client(monkeypatch, tmp_path):
         yield client
 
 
-def test_live_routes_with_model_adapter_and_aggregate_signals(client):
+def test_extension_routes_with_model_adapter(client):
     payload = {
         "store": "ozon", "product_name": "Ноутбук ASUS", "product_price": 85000,
         "user_situation": "Пролью кофе", "user_lifestyle": ["daily"],
@@ -67,10 +67,6 @@ def test_live_routes_with_model_adapter_and_aggregate_signals(client):
     assert "SBER-PRIVATE" in sos.json()["ready_claim_text"]
     assert "SBER-PRIVATE" not in str(model.complete.await_args)
 
-    dashboard = client.get("/api/dashboard/stats")
-    assert {"store": "ozon", "signal": "analyses", "count": 2} in dashboard.json()["events"]
-    assert "Ноутбук" not in dashboard.text and "Пролью кофе" not in dashboard.text
-
 
 def get_pdf_text(response):
     assert response.status_code == 200, response.text
@@ -108,19 +104,38 @@ def test_issue_policy_waiting_and_immediate_with_server_time_and_idempotency(cli
     assert instant.headers["x-policy-starts"] == today.isoformat()
     text = get_pdf_text(instant)
     assert "Активировано СЕГОДНЯ" in text and "Ноутбук ASUS" in text
-    stats = client.get("/api/dashboard/stats").json()["events"]
-    assert {"store": "dns", "signal": "issued", "count": 2} in stats
-    assert {"store": "dns", "signal": "instant", "count": 1} in stats
-
-
 @pytest.mark.parametrize("changes", [
     {"user_lifestyle": ["daily", "daily"]},
     {"selected_risks": ["damage", "damage"]},
     {"product_price": 0},
+    {"program": {}},
+    {"rag_context": []},
+    {"sber_price": 0},
+    {"store_insurance_price": -1},
     {"user_situation": " "},
 ])
-def test_invalid_analysis_does_not_change_dashboard(client, changes):
+def test_invalid_analysis_rejected_before_provider(client, changes):
     payload = {"store": "dns", "product_name": "Монитор", "product_price": 18000,
                "user_situation": "Уронил монитор", **changes}
     assert client.post("/api/future-lab/analyze", json=payload).status_code == 422
-    assert client.get("/api/dashboard/stats").json()["events"] == []
+
+
+
+def test_extension_routes_and_storage(client):
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert set(client.get("/openapi.json").json()["paths"]) == {
+        "/api/health", "/api/policy/calculate", "/api/policy/inspection",
+        "/api/policy/issue", "/api/future-lab/analyze", "/api/emergency/help",
+    }
+    with database() as connection:
+        tables = connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        assert {row["name"] for row in tables} == {"extension_inspections", "extension_policies"}
+
+
+def test_existing_database_is_preserved(client):
+    with database(write=True) as connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER)")
+        connection.execute("INSERT INTO unrelated VALUES (42)")
+    extension_store.initialize()
+    with database() as connection:
+        assert connection.execute("SELECT id FROM unrelated").fetchone()[0] == 42

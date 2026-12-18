@@ -101,5 +101,5 @@ class LabResult(Contract):
     missing_information: tuple[str, ...]
     citations: tuple[Clause, ...]
     alternative_citations: tuple[Clause, ...]
-    source: Literal["gigachat", "server", "demo_cache"]
+    source: Literal["gigachat", "server"]
     demo: bool

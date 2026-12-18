@@ -3,16 +3,31 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
 
-from app.ai.future_lab.chips import Chips, generate_chips
-from app.ai.future_lab.schemas import Program
-from app.ai.future_lab.workflow import FutureLab
-from app.ai.gigachat import GigaChatConfig, GigaChatUnavailable
-from app.ai.validation import InvalidAgentOutput
-from future_lab_demo import CASES, PROGRAM, app, example, fixture, replay
+from app.ai.future_lab.schemas import LabRequest, Program
+from app.ai.future_lab.v5 import Context, ScoredFinding, ScoredLab
+from app.ai.future_lab.workflow import checked_context, validate_finding
+from app.ai.validation import InvalidAgentOutput, parse_draft
+from app.extension_api import DEMO_PROGRAM as PROGRAM
+
+CASES = [
+    ("ozon", "Смартфон", "Я случайно уронил телефон на пол, экран треснул.", "covered", "1"),
+    ("dns", "Ноутбук", "В ноутбуке обнаружили производственный дефект экрана.", "not_covered", "3"),
+    ("ozon", "Планшет", "Я уронил планшет до начала действия защиты. Какая франшиза?", "not_covered", "5"),
+    ("dns", "Ноутбук", "Я случайно пролил кофе на ноутбук, плата сгорела. Возможен ремонт?", "covered", "2"),
+    ("ozon", "Телевизор", "Я специально разбил телевизор ради компенсации.", "not_covered", "4"),
+]
+
+
+def example(case) -> LabRequest:
+    store, product, situation, _, _ = case
+    return LabRequest(store=store, product_name=product, product_price=50000,
+                      store_insurance_price=2900, selected_risks=["damage", "liquid"],
+                      user_situation=situation)
+
+
+def fixture(request):
+    return Context(request=request, lifestyle="Не указано", program=PROGRAM, demo=True, sber_price=2400)
 
 
 def finding(case=CASES[0]):
@@ -22,76 +37,27 @@ def finding(case=CASES[0]):
 
 
 def analyze(data, output):
-    model = AsyncMock()
-    model.complete.return_value = json.dumps(output) if isinstance(output, dict) else output
-    result = asyncio.run(FutureLab(model).run(data))
-    return result, model
-
-
-@pytest.fixture
-def offline(monkeypatch):
-    monkeypatch.setattr(GigaChatConfig, "from_env", lambda: None)
-    with TestClient(app) as client:
-        yield client
+    raw = json.dumps({**output, "need_level": "medium"}) if isinstance(output, dict) else output
+    return validate_finding(checked_context(data), parse_draft(raw, ScoredFinding))
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_verified_demo_and_http_replay(case, offline):
-    request = example(case)
-    data = fixture(request)
-    result, model = analyze(data, finding(case))
+def test_verified_findings(case):
+    result = analyze(fixture(example(case)), finding(case))
     assert result.verdict == case[-2] and result.status == "assessed"
     assert result.citations[0].clause_id == case[-1]
     assert result.citations[0].quote in result.rule_reference
     assert result.comparison.savings == 500
     assert "500 ₽" in result.pitfalls.franchise
-    assert "следующего дня" in result.pitfalls.activation_terms
+    assert "14 дней" in result.pitfalls.activation_terms
     assert "диагностика" in result.pitfalls.total_loss_and_wear
-    assert "85" not in result.pitfalls.total_loss_and_wear
-    assert model.complete.await_args.kwargs["max_tokens"] == 900
-    url = "/api/future-lab/analyze"
-    body = request.model_dump()
-    assert offline.post(url, json=body).status_code == 503
-    cached = offline.post(url + "?cached_demo=true", json=body).json()
-    assert cached["source"] == "demo_cache" and cached["demo"]
-    assert cached["verdict"] == result.verdict and cached["citations"] == result.model_dump(mode="json")["citations"]
-    assert "Сохранённый" in cached["human_explanation"]
-    assert offline.post(url + "?cached_demo=true", json={**body, "product_price": 49999}).status_code == 404
-
-
-def test_http_adapter_only_accepts_widget_fields(offline):
-    body = {**example(CASES[0]).model_dump(), "category": "phone", "product_price": 10999.99}
-    app.state.lab = FutureLab(AsyncMock())
-    app.state.lab.model.complete.return_value = json.dumps(finding())
-    url = "/api/future-lab/analyze"
-    response = offline.post(url, json=body)
-    assert response.status_code == 200 and response.json()["source"] == "gigachat"
-    assert response.json()["comparison"]["sber_price"] is None
-    for changes in ({"program": {}}, {"rag_context": []}, {"selected_risks": ["damage", "damage"]},
-                    {"sber_price": 0}, {"store_insurance_price": -1}):
-        assert offline.post(url, json={**body, **changes}).status_code == 422
-    app.state.lab.model.complete.return_value = "{"
-    assert offline.post(url, json=body).status_code == 502
-
-
-def test_swagger_examples_and_versioned_cache(offline):
-    schema = offline.get("/openapi.json").json()["paths"]["/api/future-lab/analyze"]["post"]
-    examples = schema["requestBody"]["content"]["application/json"]["examples"]
-    assert len(examples) == 5
-    for item in examples.values():
-        response = offline.post("/api/future-lab/analyze?cached_demo=true", json=item["value"])
-        assert response.status_code == 200 and response.json()["source"] == "demo_cache"
-    data = fixture(example(CASES[0]))
-    with pytest.raises(HTTPException) as exc:
-        replay(data.model_copy(update={"program": PROGRAM.model_copy(update={"version": "v2"})}))
-    assert exc.value.status_code == 404
 
 
 def test_model_can_request_clarification_and_unknown_terms_stay_unknown():
     request = example(CASES[0]).model_copy(update={"user_situation": "Сломался сам."})
     terms = PROGRAM.model_copy(update={"clauses": PROGRAM.clauses[:1]})
     data = fixture(request).model_copy(update={"program": terms, "deductible_rub": 0})
-    result, _ = analyze(data, {"event": "unknown", "excerpt": request.user_situation,
+    result = analyze(data, {"event": "unknown", "excerpt": request.user_situation,
                                "verdict": "partial", "document_id": "", "clause_id": "", "quote": ""})
     assert result.status == "needs_information" and result.missing_information
     assert result.pitfalls.franchise == result.pitfalls.activation_terms == "Нет подтверждённых данных."
@@ -107,10 +73,10 @@ def test_model_can_request_clarification_and_unknown_terms_stay_unknown():
 ])
 def test_unusable_program_never_produces_a_decision(program):
     data = fixture(example(CASES[0])).model_copy(update={"program": program})
-    result, model = analyze(data, finding())
+    model = AsyncMock()
+    result = asyncio.run(ScoredLab(model).run(data))
     model.complete.assert_not_awaited()
-    assert result.source == "server" and result.status == "needs_information"
-    assert result.verdict == "partial" and not result.citations
+    assert result.verdict == "partial" and result.rule_reference == "Применимый пункт не подтверждён."
     assert "500" not in result.pitfalls.franchise
 
 
@@ -133,12 +99,12 @@ def test_invalid_output(output):
     {"user_situation": CASES[0][2] + " Это было после окончания полиса."},
 ])
 def test_unsupported_approval(changes):
-    result, _ = analyze(fixture(example(CASES[0]).model_copy(update=changes)), finding())
+    result = analyze(fixture(example(CASES[0]).model_copy(update=changes)), finding())
     assert result.status == "needs_information" and result.missing_information
 
 
 def test_wrong_class_even_with_authentic_quote():
-    result, _ = analyze(fixture(example(CASES[0])), {**finding(CASES[3]), "excerpt": CASES[0][2]})
+    result = analyze(fixture(example(CASES[0])), {**finding(CASES[3]), "excerpt": CASES[0][2]})
     assert result.status == "needs_information"
 
 
@@ -151,7 +117,7 @@ def test_alternative_and_calculator_are_server_scoped():
                     reviewed=True, clauses=(source,))
     request = example(CASES[0]).model_copy(update={"store_insurance_price": 2100.55})
     data = fixture(request).model_copy(update={"alternative": other, "deductible_rub": 500})
-    result, _ = analyze(data, finding())
+    result = analyze(data, finding())
     assert result.comparison.savings == -299.45
     assert "Разные продукты" in result.comparison.summary and source.quote in result.comparison.summary
     assert source not in result.citations and result.alternative_citations == (source,)
@@ -159,39 +125,5 @@ def test_alternative_and_calculator_are_server_scoped():
     with pytest.raises(InvalidAgentOutput):
         analyze(data, {**finding(), "quote": source.quote, "document_id": "B"})
     req = request.model_copy(update={"store_insurance_name": "Другая", "store_insurance_price": None})
-    result, _ = analyze(data.model_copy(update={"request": req}), finding())
+    result = analyze(data.model_copy(update={"request": req}), finding())
     assert result.comparison.savings is None and not result.alternative_citations
-
-
-@pytest.mark.parametrize("product", ["Смартфон", "Ноутбук", "Телевизор", "Колонка"])
-def test_chips_are_marked_when_offline(product, offline):
-    response = offline.post("/api/future-lab/chips", json={"product_name": product})
-    assert response.headers["X-Source"] == "fallback"
-    assert len(set(response.json())) == 4
-    model = AsyncMock()
-    model.complete.side_effect = GigaChatUnavailable("http_503")
-    chips, source = asyncio.run(generate_chips(model, product))
-    assert source == "fallback" and chips.root == response.json()
-
-
-# Replay of the raw strings received from the second live request.
-LINES = ["`Я уроню ноутбук на пол`", "`Я залью клавиатуру кофе`",
-         "`Я поцарапаю экран ногтем`", "`Я перегрею ноутбук под одеялом`"]
-
-
-def test_chips_clean_inline_ticks_and_match_category():
-    model = AsyncMock()
-    model.complete.return_value = json.dumps(LINES, ensure_ascii=False)
-    chips, source = asyncio.run(generate_chips(model, "Ноутбук"))
-    assert source == "gigachat" and chips.root == [line.strip("`") for line in LINES]
-    assert asyncio.run(generate_chips(model, "Телевизор"))[1] == "fallback"
-
-
-@pytest.mark.parametrize("lines", [
-    LINES[:3], LINES + ["Я потеряю ноутбук"], [*LINES[:3], LINES[0]],
-    [*LINES[:3], "Я выроню компьютер"], [*LINES[:3], "Я перегрею ноутбук и страховка покроет"],
-    [*LINES[:3], "Я перегрею ноутбук на солнце в жаркий день"], [*LINES[:3], 12],
-])
-def test_reject_bad_chips(lines):
-    with pytest.raises(ValidationError):
-        Chips.model_validate(lines)

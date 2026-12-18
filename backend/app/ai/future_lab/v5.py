@@ -1,15 +1,16 @@
-"""Team v5 wire contracts and scoring. Reuse v4 evidence and graph."""
+"""Future Lab analysis and scoring for the browser extension."""
 import re
-from typing import Annotated, Literal
+from typing import Literal, TypedDict
 
-from pydantic import Field
+from langgraph.graph import END, START, StateGraph
 
-from ..agents import parse_draft
-from ..schemas import Contract, Description, Rubles
 from ..evidence import outside_term
+from ..gigachat import GigaChatClient
+from ..schemas import Contract, Description, Rubles
+from ..validation import parse_draft
 from .prompts import LAB_PROMPT
-from .schemas import Comparison, Finding, LabContext, Name, Pitfalls, Price, Verdict
-from .workflow import FutureLab, RISKS, State, checked_context, render, validate_finding
+from .schemas import Comparison, Finding, LabContext, Name, Pitfalls, Verdict
+from .workflow import RISKS, checked_context, render, validate_finding
 
 SETTINGS = {"temperature": 0.15, "max_tokens": 1000}
 PROMPT = LAB_PROMPT + """
@@ -24,14 +25,6 @@ PROMPT = LAB_PROMPT + """
 """
 
 Level = Literal["low", "medium", "high"]
-
-
-class AnalyzeRequest(Contract):
-    store: Literal["ozon", "dns"]
-    product_name: Name
-    product_price: Annotated[Price, Field(gt=0)]
-    user_lifestyle: Name
-    user_situation: Annotated[Description, Field(max_length=1000)]
 
 
 class Context(LabContext):
@@ -110,7 +103,23 @@ def assemble(data: Context, finding: ScoredFinding | None) -> Analysis:
     return Analysis(**values, need_score=score(data, finding.need_level if finding else "medium"))
 
 
-class ScoredLab(FutureLab):
+class State(TypedDict, total=False):
+    data: Context
+    raw: str
+    result: Analysis
+
+
+class ScoredLab:
+    def __init__(self, model: GigaChatClient):
+        self.model = model
+        graph = StateGraph(State)
+        graph.add_node("analyze", self.analyze)
+        graph.add_node("validate", self.validate)
+        graph.add_edge(START, "analyze")
+        graph.add_edge("analyze", "validate")
+        graph.add_edge("validate", END)
+        self.graph = graph.compile()
+
     async def run(self, data: Context) -> Analysis:
         data = checked_context(data)
         if not data.program:
