@@ -151,7 +151,7 @@ def test_policy_search(client):
     with database(write=True) as db:
         for i, offset in enumerate([0, 14, -400, 0, 0, 0, 0]):
             start = today + timedelta(days=offset)
-            policy = dict(number=f"SBER-DEMO-{i}", starts=str(start), ends=str(start + timedelta(days=365)),
+            policy = dict(number=f"SBER-DEMO-{i}", product_price=100000, starts=str(start), ends=str(start + timedelta(days=365)),
                           user_name="private", store="ozon" if i < 3 else "dns",
                           product_name="Планшет" if i < 3 else "Ноутбук")
             db.execute("INSERT INTO extension_policies VALUES (?, ?, ?)", (str(i), "{}", json.dumps(policy)))
