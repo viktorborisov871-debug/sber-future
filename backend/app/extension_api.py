@@ -152,16 +152,18 @@ def search_policies(data: PolicySearch, response: Response):
     words = data.query.casefold().split()
     items = []
     with extension_store.database() as db:
-        for row in db.execute("SELECT policy FROM extension_policies ORDER BY rowid DESC"):
+        for row in db.execute("SELECT checkout_id, policy FROM extension_policies ORDER BY rowid DESC"):
             p = json.loads(row["policy"])
             haystack = f'{p["product_name"]} {p["number"]} {p.get("store") or ""}'.casefold()
             if not all(word in haystack for word in words):
                 continue
             current = p["product_name"] == data.product_name and p.get("store") in (None, data.store)
             status = "pending" if today < p["starts"] else "expired" if today >= p["ends"] else "active"
+            balance = extension_store.remaining_limit(db, row["checkout_id"], p["product_price"])
             items.append(dict(number=p["number"], product_name=p["product_name"], store=p.get("store"),
+                              remaining_limit=float(balance), limit=p["product_price"],
                               starts=p["starts"], ends=p["ends"], current=current, status=status))
-    items.sort(key=lambda p: (not p["current"], ("active", "pending", "expired").index(p["status"])))
+    items.sort(key=lambda p: (not p["current"], not p["remaining_limit"], ("active", "pending", "expired").index(p["status"])))
     size = 3
     pages = max(1, (len(items) + size - 1) // size)
     page = min(data.page, pages)

@@ -58,6 +58,13 @@
   function mode() {
     return ui.mode.value;
   }
+  const modeKey = "sber-future.source";
+  let preferredMode;
+  try {
+    preferredMode = sessionStorage.getItem(modeKey);
+  } catch {
+    // Keep the in-memory preference if the store blocks session storage.
+  }
   function request(action, payload, selectedMode = mode()) {
     return chrome.runtime
       .sendMessage({
@@ -181,6 +188,7 @@
           name.title = item.product_name;
           const caption = el("small", (item.store || "").toUpperCase() + " · " + item.number);
           pick.append(name, caption, el("span", policyTiming(item) + (item.current ? " · Этот товар" : ""), item.status));
+          if (Number.isFinite(item.remaining_limit)) pick.append(el("small", balanceText(item)));
           list.append(pick);
         }
         count.textContent = page + " / " + data.pages;
@@ -213,7 +221,11 @@
     if (item.status === "expired") return "Истёк " + date(item.ends);
     return "Действует до " + date(item.ends);
   }
-  function claimForm(policy, incident, insured) {
+  function balanceText(item) {
+    return item.remaining_limit === 0 ? "Лимит исчерпан · 0 ₽" :
+      "Остаток по полису — " + rub(item.remaining_limit) + " из " + rub(item.limit);
+  }
+  function claimForm(policy, incident, insured, updateBalance) {
     const area = el("section", undefined, "claim-form");
     const day = el("input"), cost = el("input"), broken = el("input");
     const output = el("div");
@@ -294,9 +306,13 @@
         if (data.status === "approved") {
           output.append(el("strong", "На ремонт — " + rub(data.reimbursement)),
             el("p", "Ремонт " + rub(repair) + " · лимит " + rub(data.limit) + " · франшиза " + rub(data.deductible)),
-            el("small", "Из меньшей суммы ремонта и лимита вычитаем франшизу. Минимум — 0 ₽."));
+            el("small", "Учитываем франшизу и ограничиваем возмещение доступным остатком."));
         } else if (data.status === "denied") {
           output.append(el("strong", "Возмещение — 0 ₽"));
+        }
+        if (Number.isFinite(data.remaining_limit)) {
+          output.append(el("p", balanceText(data)));
+          updateBalance(data);
         }
         if (text(data.reference)) output.append(el("p", data.reference, "muted"));
         output.append(el("small", "Учебная оценка. Реальной выплаты нет."));
@@ -320,13 +336,22 @@
       spinner = el("div", "Получаем помощь…", "spinner");
     let selectedPolicy = null;
     const insured = () => selectedPolicy || product;
-    const form = claimForm(policy, incident, insured);
+    const form = claimForm(policy, incident, insured, (data) => {
+      if (selectedPolicy) selectedPolicy.remaining_limit = data.remaining_limit;
+      balance.textContent = balanceText(data);
+      selectedInfo.append(balance);
+    });
+    const balance = el("p");
     const selectedInfo = el("div", undefined, "selected-policy");
     function selectPolicy(item) {
       selectedPolicy = item;
       selectedInfo.replaceChildren();
       if (item) {
         selectedInfo.append(el("strong", item.product_name), el("small", policyTiming(item), item.status));
+          if (Number.isFinite(item.remaining_limit)) {
+            balance.textContent = balanceText(item);
+            selectedInfo.append(balance);
+          }
       }
       form.reset();
       reset();
@@ -549,7 +574,7 @@
         });
         if (token !== generation || !panel.isConnected || panel.hidden || policy.value ||
             incident.value || mode() !== "api" || shadow.activeElement === policy) return;
-        const active = data.items.filter((item) => item.current && item.status === "active");
+        const active = data.items.filter((item) => item.current && item.status === "active" && item.remaining_limit !== 0);
         // All active matches sort first, so one match on page one means exactly one overall.
         if (active.length === 1) {
           policy.value = active[0].number;
@@ -986,6 +1011,7 @@
       modeSelect.append(o);
     }
     modeSelect.setAttribute("aria-label", "Источник данных");
+    if (preferredMode === "api" || preferredMode === "mock") modeSelect.value = preferredMode;
     label.append(modeSelect);
     header.insertBefore(label, header.lastChild);
     const tabs = el("div", undefined, "tabs");
@@ -1164,6 +1190,12 @@
       ui[key].setAttribute("aria-labelledby", tab.id);
     }
     modeSelect.addEventListener("change", () => {
+      preferredMode = modeSelect.value;
+      try {
+        sessionStorage.setItem(modeKey, preferredMode);
+      } catch {
+        // Navigation within the current document still retains the selection.
+      }
       emergency.reset();
       emergency.form.reset();
       emergency.form.updateMode();

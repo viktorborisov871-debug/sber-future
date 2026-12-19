@@ -53,6 +53,24 @@ def test_saved_and_repeat(case):
         assert db.execute("SELECT count(*) FROM extension_claims").fetchone()[0] == 1
 
 
+def test_shared_limit(case):
+    client, data, model = case
+    with database(write=True) as db:
+        db.execute("UPDATE extension_policies SET policy=json_set(policy, '$.product_price', 100000)")
+    first = {**data, "repair_cost": 12500}
+    result = client.post(URL, json=first).json()
+    assert (result["reimbursement"], result["remaining_limit"]) == (12000, 88000)
+    assert client.post(URL, json=first).json() == result
+    search = {"store": data["store"], "product_name": data["product_name"]}
+    assert client.post("/api/policy/search", json=search).json()["items"][0]["remaining_limit"] == 88000
+    second = client.post(URL, json={**data, "repair_cost": 100000}).json()
+    assert (second["reimbursement"], second["remaining_limit"]) == (88000, 0)
+    assert client.post(URL, json=first).json()["claim_number"] == result["claim_number"]
+    denied = client.post(URL, json=data).json()
+    assert denied["status"] == "denied" and denied["remaining_limit"] == 0
+    assert model.complete.await_count == 2
+
+
 @pytest.mark.parametrize("cost,expected", [(300, 0), (500, 0), (1200.53, 700.53), (None, None)])
 def test_repair(case, cost, expected):
     client, data, _ = case

@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from os import environ
 from pathlib import Path
 from uuid import uuid4
@@ -42,7 +43,18 @@ def initialize():
                 checkout_id TEXT NOT NULL REFERENCES extension_policies(checkout_id),
                 submitted_at TEXT NOT NULL, application TEXT NOT NULL, result TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS claims_by_checkout ON extension_claims(checkout_id);
         """)
+
+
+def remaining_limit(db, checkout_id, price):
+    # Include existing approvals without migrating or rewriting old receipts.
+    rows = db.execute("""
+        SELECT json_extract(result, '$.reimbursement') AS amount
+        FROM extension_claims WHERE checkout_id = ? AND json_extract(result, '$.status') = 'approved'
+    """, (checkout_id,))
+    spent = sum(Decimal(str(row["amount"])) for row in rows)
+    return max(Decimal(0), Decimal(str(price)) - spent)
 
 
 def begin_inspection(checkout_id):
