@@ -208,6 +208,9 @@ async function run(channel, executablePath) {
     await q(".brand").dblclick();
     assert.equal((await position()).width, before.width);
     await openProduct(ozon);
+    // Ozon retains its API choice even after switching DNS to Mock.
+    assert.equal(await q("select").inputValue(), "api");
+    await q("select").selectOption("mock");
     const life = q(".lifestyle button");
     await life.first().click();
     await life.nth(1).click();
